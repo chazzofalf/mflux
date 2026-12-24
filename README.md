@@ -1,44 +1,81 @@
-# mflux_studio
+# mflux
 
-A pip-installable command-line tool that wraps the mflux image workflows:
-generation from a prompt, expansion (outpainting) with device presets, and
-upscaling with seedvr2-7b.
+[![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)](https://www.python.org/downloads/)
 
-It is a Python conversion of `mflux_cli.sh`, combining the functionality of:
+A collection of tools built around the mflux image-generation CLI (MLX, Apple
+Silicon macOS), centred on **`mflux_studio`** — a pip-installable Python CLI
+for generating, expanding (outpainting), restyling, and upscaling images.
 
-- `generate_concept_conda.sh` (`--mode generate`, fixed 1328x1328)
-- `ipad.sh` (`--mode expand --device ipad`, 1472x1104)
-- `mac_book_pro.sh` (`--mode expand --device mac_book_pro`, 1584x1056)
-- `monitor_laptop_expand.sh` (`--mode expand --device monitor_laptop`, 1664x928)
-- `phone_expand.sh` (`--mode expand --device phone`, 928x1664)
-- `upscale_conda.sh` (`--mode upscale`, seedvr2-7b, 2x/3x)
+The repository also contains the legacy Bash scripts that `mflux_studio`
+replaces, a small Flask web UI for the generate → expand → upscale pipeline,
+and standalone PDF-to-Markdown / OCR utilities.
+
+> This is a personal workflow tool, distributed as source only — it is not
+> published to PyPI. Install it from a clone of this repository (see
+> [Installation](#installation)).
+
+## Features
+
+`mflux_studio` shells out to the underlying `mflux-*` commands, so model
+loading, sampling, and output writing stay with mflux; the CLI adds fixed
+per-workflow parameters, device presets, seed handling, and output naming.
+
+| Mode | Command | What it does | Fixed parameters |
+|---|---|---|---|
+| `generate` | `mflux-generate-qwen` | Generate from a prompt or prompt file | `qwen-image-2512`, 1328×1328, 50 steps, guidance 4.0 |
+| `expand` | `mflux-generate-qwen-edit` | Outpaint an image to a device preset (image first centred on a transparent canvas of the target size) | `qwen-image-edit-2511`, 40 steps, guidance 4 |
+| `style` | `mflux-generate-qwen-edit` | Restyle an image in a built-in style, keeping the input's dimensions | `qwen-image-edit-2511`, 40 steps, guidance 4 |
+| `upscale` | `mflux-upscale-seedvr2` | Upscale 2× (default) or 3× with `--3x` | `seedvr2-7b`, softness 0.5 |
+
+Device presets for `--mode expand`:
+
+| Device | Size |
+|---|---|
+| `ipad` | 1472×1104 |
+| `mac_book_pro` | 1584×1056 |
+| `monitor_laptop` | 1664×928 |
+| `phone` | 928×1664 |
+
+## Prerequisites
+
+- **Apple Silicon macOS** (mflux/MLX)
+- **Python 3.12+** (see `.python-version`)
+- The mflux commands on your `PATH`:
+  `mflux-generate-qwen`, `mflux-generate-qwen-edit`, and
+  `mflux-upscale-seedvr2`. The original setup used a conda environment named
+  `mflux`; `mflux_studio` does **not** activate conda itself, so run it with
+  that environment active (or otherwise ensure the commands are resolvable).
+  If a command is missing, the CLI prints a friendly error instead of a
+  traceback.
+- Only one Python dependency for the CLI itself: **Pillow**.
 
 ## Installation
 
 ```bash
-pip install .
-# or, with uv (also installs into .venv):
+git clone https://github.com/chazzofalf/mflux.git
+cd mflux
+
+# With uv (recommended; creates .venv and installs the package editable):
 uv sync
+
+# Or with pip:
+pip install .
 ```
 
-The tool shells out to the `mflux-generate-qwen`, `mflux-generate-qwen-edit`,
-and `mflux-upscale-seedvr2` commands, so run it from an environment where
-those are on your PATH (for example, with the `mflux` conda environment
-active). If a command is missing, a friendly error is printed instead of a
-raw traceback.
+Then use any of these entry points:
+
+- `mflux_studio ...` — console script installed by pip/uv
+- `python -m mflux_studio ...` — module entry point
+- `./bin/mflux_studio ...` — launcher that works from a source checkout
+  without installing anything
+- `python mflux_cli.py ...` — legacy shim kept for backward compatibility;
+  prefer `mflux_studio`
 
 ## Usage
 
 ```bash
 mflux_studio --help
 ```
-
-Entry points:
-
-- `mflux_studio ...` — console script installed by pip/uv
-- `python -m mflux_studio ...` — module entry point
-- `./bin/mflux_studio ...` — launcher that also works straight from a source
-  checkout without installing anything
 
 ### Generate
 
@@ -47,23 +84,126 @@ mflux_studio --mode generate --prompt "a watercolor fox" --output fox --num_imag
 mflux_studio --mode generate --file my_concept.md --output fox --seed 12345
 ```
 
+`--file` reads the whole prompt from a text file (handy for long concept
+specs such as those in `all_example_prompts.md`). Default: 1 image, random
+seed.
+
 ### Expand (outpaint)
 
 ```bash
 mflux_studio --mode expand --device ipad --image-paths input/photo.png --output expanded
 ```
 
-Device presets: `ipad`, `mac_book_pro`, `monitor_laptop`, `phone`.
+Defaults: 13 images, prompt
+`Extend the image beyond its boundaries using outpainting.` (override with
+`--prompt`). The input is first resized to fit the preset size and centred on
+a transparent canvas (`mflux_studio.prepare_expansion`); the temporary
+prepared image is deleted afterwards.
+
+### Style
+
+```bash
+mflux_studio --mode style --style pixar --image-path input/photo.png --output styled
+```
+
+Styles: `anime`, `grayscale_photo`, `illustration`, `line_art`, `photo`,
+`pixar`, `simpsons`, `sketch`. Each style supplies a positive prompt
+fragment and a negative prompt; the output keeps the input image's exact
+width and height.
 
 ### Upscale
 
 ```bash
-mflux_studio --mode upscale --image-path input/photo.png --output upscaled --3x
+mflux_studio --mode upscale --image-path input/photo.png --output upscaled.png
+mflux_studio --mode upscale --image-path input/photo.png --output upscaled.png --3x
 ```
 
-## Notes
+Unlike the other modes, `--output` for upscale is passed through verbatim as
+the output path (no timestamp/seed suffix is appended).
 
-- The legacy `mflux_cli.py` at the repository root remains as a thin shim for
-  `python mflux_cli.py ...` usage; prefer the installed `mflux_studio` command.
-- `prepare_expansion.py` is still used directly by the bash helper scripts at
-  the repository root; the package ships its own copy for `--mode expand`.
+### Output naming and seeds
+
+For `generate`, `expand`, and `style`, output files are named
+
+```text
+<output>[_<sequence>]_<YYYYMMDD_HHMMSS>_<seed>.png
+```
+
+where `<sequence>` appears only when more than one image is generated, and
+`<seed>` is the given `--seed` or a freshly generated random seed. `--seed`
+and `--num_images > 1` cannot be combined (all images would be identical),
+so the CLI exits with an error in that case.
+
+## Web UI (experimental)
+
+`app.py` is a Flask app (`templates/index.html`) that runs the three-step
+pipeline — generate (`step1_generate.sh`), expand (`step2_expand.sh`), and
+upscale (`step3_upscale.sh`) — in background threads and streams progress
+over server-sent events. Outputs land in `static/outputs/`.
+
+```bash
+pip install flask   # not declared in pyproject.toml or requirements.txt
+python app.py       # http://localhost:5000
+```
+
+It drives the legacy Bash step scripts, not `mflux_studio`, and currently
+hardcodes the author's `~/.local/bin` path and runs with `debug=True`, so
+adjust it before using it on another machine.
+
+## Legacy Bash scripts
+
+The Python CLI was converted from `mflux_cli.sh`. The original scripts are
+kept in the repository root, including conda variants (`*_conda.sh`, which
+activate the `mflux` environment), device wrappers (`ipad.sh`,
+`mac_book_pro.sh`, `monitor_laptop_expand.sh`, `phone_expand.sh`), the
+`step1_*`/`step2_*`/`step3_*` pipeline scripts used by the web UI, and
+one-off example invocations (`generate.sh`, `photo_script.sh`, …).
+`prepare_expansion.py` at the root is still used directly by some of those
+helpers; the package ships its own copy under `src/mflux_studio/`.
+
+## PDF and OCR utilities
+
+Standalone scripts for turning PDFs into Markdown, installed from
+`requirements.txt` (plus the system binaries required by `pdf2image` and
+`pytesseract`):
+
+| Script | Purpose |
+|---|---|
+| `pdf_to_md.py` | Extract text from a PDF with `pdfplumber` |
+| `extract_pdf_pages.py` | Rasterise PDF pages to JPEGs with `pdf2image` |
+| `ocr_pages_to_text.py` | OCR page images to Markdown with `pytesseract` |
+| `combine_pages.py` | Combine per-page Markdown files in natural (numeric) order |
+
+## Project layout
+
+```text
+.
+├── pyproject.toml            # mflux_studio package definition (uv_build)
+├── src/mflux_studio/         # the CLI package
+│   ├── cli.py                # argument parsing and the four modes
+│   ├── styles.py             # built-in styles for --mode style
+│   ├── prepare_expansion.py  # transparent-canvas pre-padding for --mode expand
+│   └── __main__.py           # python -m mflux_studio
+├── bin/mflux_studio          # install-free launcher
+├── mflux_cli.py              # backward-compatible shim
+├── app.py / templates/       # Flask web UI
+├── tests/test_styles.py      # unittest suite for --mode style
+├── *.sh                      # legacy Bash workflows
+└── *.py (root)               # PDF/OCR utilities and root prepare_expansion.py
+```
+
+## Development
+
+```bash
+uv sync
+uv run python -m unittest discover -s tests -v   # 14 tests, all using stdlib unittest
+```
+
+The test suite covers the style registry and `--mode style` (mocking the
+underlying `mflux-*` invocation); `pytest` is not used. The package version
+is `0.1.0`.
+
+## License
+
+No `LICENSE` file is included in this repository, so no licence is granted
+beyond the default copyright terms.
