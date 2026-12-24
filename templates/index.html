@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Image Processing Wrapper</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        .tab-content { display: none; }
+        .tab-content.active { display: block; }
+        .tab-btn.active { border-bottom: 2px solid #3b82f6; color: #3b82f6; }
+    </style>
+</head>
+<body class="bg-gray-100 min-h-screen font-sans">
+    <div class="max-w-4xl mx-auto py-10 px-4">
+        <header class="text-center mb-10">
+            <h1 class="text-3xl font-bold text-gray-800">Image Workflow Wrapper</h1>
+            <p class="text-gray-600">Run generation, expansion and upscaling steps</p>
+        </header>
+
+        <!-- Tabs Navigation -->
+        <div class="flex justify-center space-x-4 mb-8">
+            <button onclick="switchTab('step1')" id="btn-step1" class="tab-btn active px-6 py-2 font-medium text-gray-500 hover:text-blue-500 transition-colors">Generate</button>
+            <button onclick="switchTab('step2')" id="btn-step2" class="tab-btn px-6 py-2 font-medium text-gray-500 hover:text-blue-500 transition-colors">Expand</button>
+            <button onclick="switchTab('step3')" id="btn-step3" class="tab-btn px-6 py-2 font-medium text-gray-500 hover:text-blue-500 transition-colors">Upscale</button>
+            <button onclick="switchTab('browser')" id="btn-browser" class="tab-btn px-6 py-2 font-medium text-gray-500 hover:text-blue-500 transition-colors">Browser</button>
+        </div>
+
+        <!-- Step 1: Generate -->
+        <div id="step1" class="tab-content active bg-white p-6 rounded-lg shadow-md">
+            <h2 class="text-xl font-semibold mb-4">Step 1: Generate</h2>
+            <div class="flex gap-2 mb-6">
+                <input type="text" id="input-step1" placeholder="Enter prompt..." class="flex-1 px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                <button onclick="runTask('step1')" id="run-step1" class="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors">Run</button>
+            </div>
+            <div id="status-step1" class="hidden mb-6">
+                <div class="flex justify-between mb-1">
+                    <span class="text-sm font-medium text-blue-700">Processing...</span>
+                    <span id="progress-text-step1" class="text-sm font-medium text-blue-700">0%</span>
+                </div>
+                <div class="w-full bg-gray-200 rounded-full h-2.5">
+                    <div id="progress-bar-step1" class="bg-blue-600 h-2.5 rounded-full transition-all duration-300" style="width: 0%"></div>
+                </div>
+            </div>
+            <div id="output-step1" class="grid grid-cols-2 md:grid-cols-3 gap-4"></div>
+        </div>
+
+        <!-- Step 2: Expand -->
+        <div id="step2" class="tab-content bg-white p-6 rounded-lg shadow-md">
+            <h2 class="text-xl font-semibold mb-4">Step 2: Expand</h2>
+            <div class="flex gap-2 mb-6">
+                <input type="text" id="input-step2" placeholder="Enter expansion parameters..." class="flex-1 px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                <button onclick="runTask('step2')" id="run-step2" class="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors">Run</button>
+            </div>
+            <div id="status-step2" class="hidden mb-6">
+                <div class="flex justify-between mb-1">
+                    <span class="text-sm font-medium text-blue-700">Processing...</span>
+                    <span id="progress-text-step2" class="text-sm font-medium text-blue-700">0%</span>
+                </div>
+                <div class="w-full bg-gray-200 rounded-full h-2.5">
+                    <div id="progress-bar-step2" class="bg-blue-600 h-2.5 rounded-full transition-all duration-300" style="width: 0%"></div>
+                </div>
+            </div>
+            <div id="output-step2" class="grid grid-cols-2 md:grid-cols-3 gap-4"></div>
+        </div>
+
+        <!-- Step 3: Upscale -->
+        <div id="step3" class="tab-content bg-white p-6 rounded-lg shadow-md">
+            <h2 class="text-xl font-semibold mb-4">Step 3: Upscale</h2>
+            <div class="flex gap-2 mb-6">
+                <input type="text" id="input-step3" placeholder="Enter upscaling options..." class="flex-1 px-4 py-2 border rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                <button onclick="runTask('step3')" id="run-step3" class="px-6 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors">Run</button>
+            </div>
+            <div id="status-step3" class="hidden mb-6">
+                <div class="flex justify-between mb-1">
+                    <span class="text-sm font-medium text-blue-700">Processing...</span>
+                    <span id="progress-text-step3" class="text-sm font-medium text-blue-700">0%</span>
+                </div>
+                <div class="w-full bg-gray-200 rounded-full h-2.5">
+                    <div id="progress-bar-step3" class="bg-blue-600 h-2.5 rounded-full transition-all duration-300" style="width: 0%"></div>
+                </div>
+            </div>
+            <div id="output-step3" class="grid grid-cols-2 md:grid-cols-3 gap-4"></div>
+        </div>
+
+        <!-- Browser -->
+        <div id="browser" class="tab-content bg-white p-6 rounded-lg shadow-md">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-xl font-semibold">Output Browser</h2>
+                <div class="flex items-center gap-2">
+                    <button onclick="goBackBrowser()" id="browser-back-btn" class="hidden px-3 py-1 bg-gray-200 rounded hover:bg-gray-300 text-sm">← Back</button>
+                    <span id="browser-path" class="text-sm text-gray-500 font-mono">/outputs</span>
+                </div>
+            </div>
+            <div id="browser-grid" class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-4"></div>
+        </div>
+    </div>
+
+    <script>
+        function switchTab(tabId) {
+            document.querySelectorAll('.tab-content').forEach(el => el.classList.remove('active'));
+            document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
+            document.getElementById(tabId).classList.add('active');
+            document.getElementById('btn-' + tabId).classList.add('active');
+            
+            if (tabId === 'browser') {
+                loadBrowser('');
+            }
+        }
+
+        let currentBrowserPath = '';
+
+        async function loadBrowser(path) {
+            currentBrowserPath = path;
+            const grid = document.getElementById('browser-grid');
+            const pathDisplay = document.getElementById('browser-path');
+            const backBtn = document.getElementById('browser-back-btn');
+            
+            pathDisplay.innerText = '/outputs/' + path;
+            backBtn.classList.toggle('hidden', path === '');
+            grid.innerHTML = '<div class="col-span-full text-center py-10 text-gray-500">Loading files...</div>';
+
+            try {
+                const url = path === '' ? '/browser' : `/browser/${path}`;
+                const response = await fetch(url);
+                const items = await response.json();
+
+                if (items.error) {
+                    grid.innerHTML = `<div class="col-span-full text-center py-10 text-red-500">${items.error}</div>`;
+                    return;
+                }
+
+                if (items.length === 0) {
+                    grid.innerHTML = '<div class="col-span-full text-center py-10 text-gray-500">Folder is empty</div>';
+                    return;
+                }
+
+                const folders = items.filter(i => i.is_dir).sort((a, b) => a.name.localeCompare(b.name));
+                const images = items.filter(i => !i.is_dir && i.is_image);
+
+                const groups = {
+                    'ipad_quarter': [],
+                    'cellphone': [],
+                    '1080p': [],
+                    'desktop': [],
+                    'other': []
+                };
+
+                images.forEach(img => {
+                    if (img.name.includes('ipad_quarter')) groups['ipad_quarter'].push(img);
+                    else if (img.name.includes('cellphone')) groups['cellphone'].push(img);
+                    else if (img.name.includes('1080p')) groups['1080p'].push(img);
+                    else if (img.name.includes('desktop')) groups['desktop'].push(img);
+                    else groups['other'].push(img);
+                });
+
+                Object.keys(groups).forEach(key => {
+                    groups[key].sort((a, b) => a.name.localeCompare(b.name));
+                });
+
+                grid.innerHTML = '';
+                folders.forEach(item => {
+                    grid.appendChild(createBrowserItem(item));
+                });
+
+                const typeOrder = ['ipad_quarter', 'cellphone', '1080p', 'desktop', 'other'];
+                typeOrder.forEach(type => {
+                    if (groups[type].length > 0) {
+                        const header = document.createElement('div');
+                        header.className = 'col-span-full text-sm font-semibold text-gray-400 mt-6 mb-2 uppercase tracking-wider';
+                        header.innerText = type.replace('_', ' ');
+                        grid.appendChild(header);
+                        groups[type].forEach(item => {
+                            grid.appendChild(createBrowserItem(item));
+                        });
+                    }
+                });
+
+            } catch (err) {
+                console.error(err);
+                grid.innerHTML = '<div class="col-span-full text-center py-10 text-red-500">Error loading files</div>';
+            }
+        }
+
+        function createBrowserItem(item) {
+            const container = document.createElement('div');
+            container.className = 'flex flex-col items-center p-2 border rounded-lg hover:bg-gray-50 cursor-pointer transition-colors group';
+            if (item.is_dir) {
+                container.onclick = () => loadBrowser(item.path);
+                container.innerHTML = `<div class="text-4xl mb-2">📁</div><div class="text-xs text-center break-all font-medium text-gray-700">${item.name}</div>`;
+            } else {
+                const imgUrl = `/outputs/${item.path}`;
+                container.innerHTML = `
+                    <div class="relative w-full aspect-square mb-2 rounded overflow-hidden bg-gray-100">
+                        ${item.is_image ? `<img src="${imgUrl}" onclick="window.open('${imgUrl}', '_blank')" class="w-full h-full object-cover group-hover:scale-105 transition-transform cursor-zoom-in">` : `<div class="w-full h-full flex items-center justify-center text-2xl">📄</div>`}
+                    </div>
+                    <div class="text-xs text-center break-all font-medium text-gray-700 mb-2">${item.name}</div>
+                    <div class="flex gap-2">
+                        <a href="${imgUrl}" download class="text-[10px] bg-blue-500 text-white px-2 py-0.5 rounded hover:bg-blue-600">Download</a>
+                        <button onclick="copyToClipboard('${item.path}')" class="text-[10px] bg-gray-200 text-gray-700 px-2 py-0.5 rounded hover:bg-gray-300">Path</button>
+                    </div>`;
+            }
+            return container;
+        }
+
+        function goBackBrowser() {
+            const parts = currentBrowserPath.split('/');
+            parts.pop();
+            const newPath = parts.join('/');
+            loadBrowser(newPath);
+        }
+
+        async function runTask(step) {
+            const inputVal = document.getElementById('input-' + step).value;
+            const runBtn = document.getElementById('run-' + step);
+            const statusDiv = document.getElementById('status-' + step);
+            const outputDiv = document.getElementById('output-' + step);
+            
+            runBtn.disabled = true;
+            runBtn.classList.add('opacity-50');
+            statusDiv.classList.remove('hidden');
+            outputDiv.innerHTML = '';
+            updateProgress(step, 0);
+
+            try {
+                const response = await fetch(`/run/${step}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ input: inputVal })
+                });
+                const data = await response.json();
+                const taskId = data.task_id;
+
+                const eventSource = new EventSource(`/progress/${taskId}`);
+                
+                eventSource.onmessage = (event) => {
+                    const taskData = JSON.parse(event.data);
+                    updateProgress(step, taskData.progress);
+
+                    if (taskData.status === 'completed') {
+                        eventSource.close();
+                        runBtn.disabled = false;
+                        runBtn.classList.remove('opacity-50');
+                        fetchOutputs(taskId, step);
+                    } else if (taskData.status === 'failed' || taskData.status === 'error') {
+                        eventSource.close();
+                        runBtn.disabled = false;
+                        runBtn.classList.remove('opacity-50');
+                        alert('Task failed. Check logs.');
+                    }
+                };
+
+                eventSource.onerror = (err) => {
+                    eventSource.close();
+                    runBtn.disabled = false;
+                    runBtn.classList.remove('opacity-50');
+                };
+
+            } catch (err) {
+                console.error(err);
+                runBtn.disabled = false;
+                runBtn.classList.remove('opacity-50');
+                alert('Error starting task');
+            }
+        }
+
+        function updateProgress(step, progress) {
+            const bar = document.getElementById('progress-bar-' + step);
+            const text = document.getElementById('progress-text-' + step);
+            bar.style.width = progress + '%';
+            text.innerText = progress + '%';
+        }
+
+        async function fetchOutputs(taskId, step) {
+            const response = await fetch(`/list_outputs/${taskId}`);
+            const images = await response.json();
+            const outputDiv = document.getElementById('output-' + step);
+            
+            outputDiv.innerHTML = '';
+            images.forEach(imgRelPath => {
+                const imgUrl = `/outputs/${imgRelPath}`;
+                const container = document.createElement('div');
+                container.className = 'relative group bg-gray-200 rounded-lg overflow-hidden aspect-square';
+                
+                container.innerHTML = `
+                    <img src="${imgUrl}" onclick="window.open('${imgUrl}', '_blank')" class="w-full h-full object-cover group-hover:opacity-75 transition-opacity cursor-zoom-in">
+                    <div class="absolute inset-0 flex flex-col items-center justify-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity bg-black bg-opacity-40 pointer-events-none">
+                        <a href="${imgUrl}" download class="bg-white text-gray-800 px-3 py-1 rounded-full text-sm font-semibold shadow-sm hover:bg-gray-100 pointer-events-auto">Download</a>
+                        <button onclick="copyToClipboard('${imgRelPath}')" class="bg-gray-800 text-white px-3 py-1 rounded-full text-sm font-semibold shadow-sm hover:bg-gray-700 pointer-events-auto">Copy Path</button>
+                    </div>
+                `;
+                outputDiv.appendChild(container);
+            });
+        }
+
+        function copyToClipboard(text) {
+            const fullPath = 'static/outputs/' + text;
+            navigator.clipboard.writeText(fullPath).then(() => {
+                alert('Path copied to clipboard: ' + fullPath);
+            }).catch(err => {
+                console.error('Failed to copy: ', err);
+            });
+        }
+    </script>
+</body>
+</html>

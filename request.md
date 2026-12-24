@@ -1,0 +1,1 @@
+Make a more general version of the script`expand_script.sh` and write it to `expand_script_general.sh`. The mode,base-model, and prompt parameters should be kept. The seed parameter should be randomized. The others should be supplied as parameters to the script.

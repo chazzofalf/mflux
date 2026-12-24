@@ -1,0 +1,10 @@
+Modify `expand_script_general.sh` to add the following features:
+2: Update: add an optional named parameter to specify the seed. [x]
+3: Update: try to use int32 seeds by using two usages of the "${RANDOM}" variable and bit shifting first one and or-ing them together. [x]
+4: Update: ensure the same seed is never used during a multi-image_run. [x]
+5: Update: append the seed to the output filename. No matter if the seed was allowed to be random of if it was specified. [x]
+6: Update: add an optional named parameter to specify the number of images to generate and append the sequence number to the output filename. [x]
+7: Update: if a seed is specified down allow multiple images to be generated (it doesn't make sense if the images are all the same.) [x]
+8: Update: output filename should be in the following structure: "${OUTPUT_BASE_NAME_FROM_OUTPUT_PARAMETER}${SEQUENCE_NUMBER_IF_APPROPRIATE}_$(date +%Y%m%d_%H%M%S)_${SEED}" [x]
+9: Update: The sequence number needs to be padded with preceding zeros if the number of digits in the sequence number is less than number of digits in the desired image count. This is done to maintain filename sortability. [x]
+10: Update: Create a pre-process image that is original size resized to fit within the new dimension, maintaining its original aspect ratio. If there are unused parts of the pre-process image then fill them with transparent pixels. [x]

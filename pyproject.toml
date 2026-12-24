@@ -1,0 +1,19 @@
+[project]
+name = "mflux_studio"
+version = "0.1.0"
+description = "Master CLI for mflux image generation, expansion (outpainting), and upscaling"
+readme = "README.md"
+authors = [
+    { name = "Charles Montgomery", email = "charles.montgomery@charter.net" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "pillow",
+]
+
+[project.scripts]
+mflux_studio = "mflux_studio.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14.0"]
+build-backend = "uv_build"

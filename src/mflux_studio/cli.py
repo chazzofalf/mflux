@@ -1,0 +1,558 @@
+"""
+mflux_studio.cli
+
+The ``mflux_studio`` command-line interface (converted from ``mflux_cli.py``).
+
+Master script that combines the functionality of:
+  * generate_concept_conda.sh    (--mode generate, fixed 1328x1328)
+  * ipad.sh                      (--mode expand --device ipad, 1472x1104)
+  * mac_book_pro.sh              (--mode expand --device mac_book_pro, 1584x1056)
+  * monitor_laptop_expand.sh     (--mode expand --device monitor_laptop, 1664x928)
+  * phone_expand.sh              (--mode expand --device phone, 928x1664)
+  * upscale_conda.sh             (--mode upscale, seedvr2-7b, 2x/3x)
+  * (new)                        (--mode style, qwen-image-edit restyle at
+                                  the input image's original size)
+
+Note on the conda setup
+-----------------------
+The original bash script ran ``conda activate mflux`` so that the
+``mflux-generate-qwen``, ``mflux-generate-qwen-edit`` and
+``mflux-upscale-seedvr2`` commands were available on the PATH.  This tool is
+expected to be run from an environment where those commands are already
+resolvable (for example, with the ``mflux`` conda environment active), so no
+explicit activation step is needed here.  If a command is missing, a friendly
+error is printed instead of a raw traceback.
+"""
+
+import os
+import random
+import subprocess
+import sys
+from datetime import datetime
+
+from mflux_studio.styles import build_prompt, get_style, style_names
+
+# --- Fixed parameters ---
+# Fixed generation size for --mode generate: the concept is drawn out at a
+# set resolution.
+GEN_WIDTH = 1328
+GEN_HEIGHT = 1328
+
+# Device presets for --mode expand (from the device wrapper scripts).
+IPAD_WIDTH = 1472
+IPAD_HEIGHT = 1104
+MAC_BOOK_PRO_WIDTH = 1584
+MAC_BOOK_PRO_HEIGHT = 1056
+MONITOR_LAPTOP_WIDTH = 1664
+MONITOR_LAPTOP_HEIGHT = 928
+PHONE_WIDTH = 928
+PHONE_HEIGHT = 1664
+
+# Default expansion prompt (taken from the device wrapper scripts).
+DEFAULT_EXPAND_PROMPT = "Extend the image beyond its boundaries using outpainting."
+
+# Seed conflict error message (shared by generate and expand modes).
+SEED_CONFLICT_ERROR = (
+    "Error: Cannot specify both --seed and --num_images > 1 "
+    "(it doesn't make sense if the images are all the same)."
+)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+class _MissingCommandResult:
+    """Stand-in for a CompletedProcess when the executable is not found.
+
+    Mirrors the bash behaviour where a missing command prints an error and the
+    script continues (the shell has no ``set -e``), reporting exit code 127.
+    """
+
+    def __init__(self):
+        self.returncode = 127
+
+
+def run_command(cmd):
+    """Run a command, returning a result with a ``returncode`` attribute.
+
+    If the executable cannot be found, print a helpful message and return a
+    result with returncode 127 (instead of raising), so the script keeps going
+    like the original bash script does.
+    """
+    try:
+        return subprocess.run(cmd)
+    except FileNotFoundError:
+        print(f"Error: command not found: {cmd[0]}")
+        print("Make sure the mflux environment is activated and on your PATH.")
+        return _MissingCommandResult()
+
+
+def random_seed():
+    """Generate a random seed the way the bash script does.
+
+    The bash script used two ``$RANDOM`` values (each 0..32767) and combined
+    them with a bit shift to obtain a larger (~30 bit) seed:
+    ``$(( (RANDOM << 15) | RANDOM ))``.
+    """
+    return (random.randrange(0, 32768) << 15) | random.randrange(0, 32768)
+
+
+def timestamp():
+    """Return the current timestamp formatted like ``date +%Y%m%d_%H%M%S``."""
+    return datetime.now().strftime("%Y%m%d_%H%M%S")
+
+
+def sequence_number(index, num_images_str, num_images):
+    """Build the ``_%0Nd`` sequence suffix used in the output filename.
+
+    Returns an empty string when only a single image is generated.  The
+    padding length is derived from the length of the ``--num_images`` string,
+    exactly like ``PADDING_LEN=${#NUM_IMAGES}`` in the bash script.
+    """
+    if num_images > 1:
+        padding_len = len(num_images_str)
+        return f"_{index:0{padding_len}d}"
+    return ""
+
+
+def program_name():
+    """Return a friendly invocation name for the usage line.
+
+    Uses the base name of the invoked script (``mflux_studio``), and reports
+    ``python -m mflux_studio`` when the package was started as a module
+    (where ``sys.argv[0]`` is the path of ``__main__.py``).
+    """
+    prog = os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else ""
+    if prog == "__main__.py":
+        return "python -m mflux_studio"
+    return prog or "mflux_studio"
+
+
+def show_help():
+    """Print the usage/help message (mirrors the bash ``show_help``)."""
+    prog = program_name()
+    print(f"Usage: {prog} --mode <generate|expand|style|upscale> [options]")
+    print("")
+    print("Modes (the commandline switch that chooses the behavior):")
+    print("  --mode generate    Generate a new image from a concept/prompt (fixed 1328x1328)")
+    print("  --mode expand      Expand/outpaint an existing image using a device preset")
+    print("  --mode style       Restyle an existing image with the edit model (same size as input)")
+    print("  --mode upscale     Upscale an existing image (seedvr2-7b)")
+    print("")
+    print("Options for --mode generate:")
+    print("  --prompt           Text prompt (the concept) for image generation")
+    print("  --file             File containing the concept/prompt for image generation")
+    print("  --output           Base name for the output file (without extension)")
+    print("  --seed             Seed for generation (if omitted, a random 32-bit seed is used)")
+    print("  --num_images       Number of images to generate (default: 1)")
+    print("")
+    print("Options for --mode expand:")
+    print("  --device           Device preset: ipad, mac_book_pro, monitor_laptop, or phone")
+    print("  --image-paths      Path(s) to the base image(s)")
+    print("  --output           Base name for the output file (without extension)")
+    print("  --prompt           Text prompt for expansion (default: \"Extend the image beyond its boundaries using outpainting.\")")
+    print("  --seed             Seed for generation (if omitted, a random 32-bit seed is used)")
+    print("  --num_images       Number of images to generate (default: 13)")
+    print("")
+    print("Options for --mode style:")
+    print("  --style            Artistic style to apply (required): " + ", ".join(style_names()))
+    print("  --image-path       Path to the image to restyle")
+    print("  --output           Base name for the output file (without extension)")
+    print("  --seed             Seed for generation (if omitted, a random 32-bit seed is used)")
+    print("  --num_images       Number of images to generate (default: 1)")
+    print("")
+    print("Options for --mode upscale:")
+    print("  --image-path       Path to the image to upscale")
+    print("  --output           Path for the upscaled output image")
+    print("  --3x               Switch to 3x upscaling (default is 2x)")
+    print("")
+    print("Other:")
+    print("  --help             Show this help message")
+    print("")
+    print("Fixed parameters:")
+    print(f"  generate:          --width {GEN_WIDTH} --height {GEN_HEIGHT}")
+    print("                     --model mflux-community/qwen-image-2512-mflux-bf16")
+    print("                     --base-model qwen-image --steps 50 --guidance 4.0")
+    print("  expand:            --model mflux-community/qwen-image-edit-2511-mflux-bf16")
+    print("                     --base-model qwen-image-edit --steps 40 --guidance 4")
+    print("                     device presets:")
+    print(f"                       ipad            {IPAD_WIDTH}x{IPAD_HEIGHT}")
+    print(f"                       mac_book_pro    {MAC_BOOK_PRO_WIDTH}x{MAC_BOOK_PRO_HEIGHT}")
+    print(f"                       monitor_laptop  {MONITOR_LAPTOP_WIDTH}x{MONITOR_LAPTOP_HEIGHT}")
+    print(f"                       phone           {PHONE_WIDTH}x{PHONE_HEIGHT}")
+    print("  upscale:           --resolution 2x (default) or 3x (with --3x)")
+    print("                     --softness 0.5 --model seedvr2-7b")
+    print("  style:             --model mflux-community/qwen-image-edit-2511-mflux-bf16")
+    print("                     --base-model qwen-image-edit --steps 40 --guidance 4")
+    print("                     --width/--height taken from the input image")
+
+
+def die(message=None, show_help_too=True):
+    """Print an optional error message, optionally show help, then exit 1."""
+    if message is not None:
+        print(message)
+    if show_help_too:
+        show_help()
+    sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
+# Argument parsing (mirrors the bash while/case loop)
+# ---------------------------------------------------------------------------
+def parse_args(argv):
+    opts = {
+        "mode": "",
+        "prompt": "",
+        "file": "",
+        "device": "",
+        "image_paths": "",
+        "image_path": "",
+        "output": "",
+        "seed": "",
+        "num_images": "",
+        "style": "",
+        "resolution": "2x",
+    }
+
+    i = 0
+    n = len(argv)
+    while i < n:
+        arg = argv[i]
+
+        if arg == "--mode":
+            opts["mode"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
+        elif arg == "--prompt":
+            opts["prompt"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
+        elif arg == "--file":
+            opts["file"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
+        elif arg == "--device":
+            opts["device"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
+        elif arg == "--image-paths":
+            opts["image_paths"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
+        elif arg == "--image-path":
+            opts["image_path"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
+        elif arg == "--output":
+            opts["output"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
+        elif arg == "--seed":
+            opts["seed"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
+        elif arg == "--num_images":
+            opts["num_images"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
+        elif arg == "--style":
+            opts["style"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
+        elif arg == "--3x":
+            opts["resolution"] = "3x"
+            i += 1
+        elif arg in ("-h", "--help"):
+            show_help()
+            sys.exit(0)
+        else:
+            print(f"Unknown parameter: {arg}")
+            show_help()
+            sys.exit(1)
+
+    return opts
+
+
+# ---------------------------------------------------------------------------
+# Mode implementations
+# ---------------------------------------------------------------------------
+def reject_style(opts):
+    """Reject ``--style`` in modes other than ``style`` (instead of ignoring it)."""
+    if opts.get("style"):
+        die("Error: --style is only supported for --mode style.")
+
+
+def run_generate(opts):
+    reject_style(opts)
+    prompt = opts["prompt"]
+    file_path = opts["file"]
+    output_base = opts["output"]
+    user_seed = opts["seed"]
+    num_images_str = opts["num_images"]
+
+    # If a prompt file is provided, read the concept from it.  Command
+    # substitution in bash strips trailing newlines, so mirror that here.
+    if file_path:
+        try:
+            with open(file_path, "r", encoding="utf-8") as f:
+                prompt = f.read().rstrip("\n")
+        except OSError as e:
+            die(f"Error: Could not read prompt file '{file_path}': {e}")
+
+    # Check required parameters (width/height are handled by the fixed size).
+    if not prompt or not output_base:
+        die("Error: Missing required parameters.")
+
+    # Default number of images.
+    if not num_images_str:
+        num_images_str = "1"
+
+    try:
+        num_images = int(num_images_str)
+    except ValueError:
+        die("Error: --num_images must be an integer.")
+
+    # If a seed is specified don't allow multiple images.
+    if user_seed and num_images > 1:
+        print(SEED_CONFLICT_ERROR)
+        sys.exit(1)
+
+    width = GEN_WIDTH
+    height = GEN_HEIGHT
+
+    # Generate timestamp for filename.
+    ts = timestamp()
+
+    for i in range(1, num_images + 1):
+        # Generate a random seed if not specified.
+        current_seed = user_seed if user_seed else random_seed()
+
+        # Sequence number for filename.
+        seq_num = sequence_number(i, num_images_str, num_images)
+
+        # Construct final output filename:
+        # "${OUTPUT_BASE}${SEQ_NUM}_${TIMESTAMP}_${CURRENT_SEED}.png"
+        final_output = f"{output_base}{seq_num}_{ts}_{current_seed}.png"
+
+        print(f"Generating image {i} of {num_images} at {width}x{height} with seed {current_seed}...")
+        run_command([
+            "mflux-generate-qwen",
+            "--model", "mflux-community/qwen-image-2512-mflux-bf16",
+            "--base-model", "qwen-image",
+            "--prompt", prompt,
+            "--width", str(width),
+            "--height", str(height),
+            "--seed", str(current_seed),
+            "--steps", "50",
+            "--guidance", "4.0",
+            "--output", final_output,
+        ])
+
+
+def run_expand(opts):
+    reject_style(opts)
+    device = opts["device"]
+    image_paths = opts["image_paths"]
+    output_base = opts["output"]
+    prompt = opts["prompt"]
+    user_seed = opts["seed"]
+    num_images_str = opts["num_images"]
+
+    # The device preset chooses the fixed width/height.
+    if device == "ipad":
+        width, height = IPAD_WIDTH, IPAD_HEIGHT
+    elif device in ("mac_book_pro", "mac-book-pro", "macbook_pro", "macbook-pro"):
+        width, height = MAC_BOOK_PRO_WIDTH, MAC_BOOK_PRO_HEIGHT
+    elif device in ("monitor_laptop", "monitor-laptop"):
+        width, height = MONITOR_LAPTOP_WIDTH, MONITOR_LAPTOP_HEIGHT
+    elif device == "phone":
+        width, height = PHONE_WIDTH, PHONE_HEIGHT
+    else:
+        die("Error: --device is required for --mode expand (ipad, mac_book_pro, monitor_laptop, or phone).")
+
+    # Check required parameters.
+    if not image_paths or not output_base:
+        die("Error: Missing required parameters.")
+
+    # Defaults taken from the device wrapper scripts.
+    if not num_images_str:
+        num_images_str = "13"
+    if not prompt:
+        prompt = DEFAULT_EXPAND_PROMPT
+
+    try:
+        num_images = int(num_images_str)
+    except ValueError:
+        die("Error: --num_images must be an integer.")
+
+    # If a seed is specified don't allow multiple images.
+    if user_seed and num_images > 1:
+        print(SEED_CONFLICT_ERROR)
+        sys.exit(1)
+
+    # Generate timestamp for filename.
+    ts = timestamp()
+
+    # Pre-padding step: prepare the image with transparency.  The helper ships
+    # inside this package, so it is invoked as a module rather than by path.
+    prepared_image = f"{output_base}_prepared_{ts}.png"
+    print("Preparing image for expansion (adding transparency)...")
+    prep_result = run_command([
+        sys.executable,
+        "-m", "mflux_studio.prepare_expansion",
+        "--input", image_paths,
+        "--output", prepared_image,
+        "--width", str(width),
+        "--height", str(height),
+    ])
+
+    if prep_result.returncode != 0:
+        die("Error: Image preparation failed.", show_help_too=False)
+
+    for i in range(1, num_images + 1):
+        # Generate a random seed if not specified.
+        current_seed = user_seed if user_seed else random_seed()
+
+        # Sequence number for filename.
+        seq_num = sequence_number(i, num_images_str, num_images)
+
+        # Construct final output filename.
+        final_output = f"{output_base}{seq_num}_{ts}_{current_seed}.png"
+
+        print(f"Expanding image {i} of {num_images} with seed {current_seed}...")
+        run_command([
+            "mflux-generate-qwen-edit",
+            "--model", "mflux-community/qwen-image-edit-2511-mflux-bf16",
+            "--base-model", "qwen-image-edit",
+            "--image-paths", prepared_image,
+            "--prompt", prompt,
+            "--width", str(width),
+            "--height", str(height),
+            "--seed", str(current_seed),
+            "--steps", "40",
+            "--guidance", "4",
+            "--output", final_output,
+        ])
+
+    # Cleanup prepared image.
+    try:
+        os.remove(prepared_image)
+    except OSError:
+        pass
+
+
+def run_style(opts):
+    style_name = opts["style"]
+    image_path = opts["image_path"]
+    output_base = opts["output"]
+    user_seed = opts["seed"]
+    num_images_str = opts["num_images"]
+
+    # --style is required for this mode.
+    if not style_name:
+        die("Error: --style is required for --mode style (available styles: "
+            + ", ".join(style_names()) + ").")
+    try:
+        style = get_style(style_name)
+    except ValueError as e:
+        die(f"Error: {e}")
+
+    # Check required parameters.
+    if not image_path or not output_base:
+        die("Error: Missing required parameters (--image-path and --output are required).")
+
+    # The output keeps the input image's original dimensions.
+    try:
+        from PIL import Image
+        with Image.open(image_path) as img:
+            width, height = img.size
+    except (OSError, ValueError) as e:
+        die(f"Error: Could not read image '{image_path}': {e}")
+
+    prompt, negative_prompt = build_prompt(style)
+
+    # Default number of images.
+    if not num_images_str:
+        num_images_str = "1"
+
+    try:
+        num_images = int(num_images_str)
+    except ValueError:
+        die("Error: --num_images must be an integer.")
+
+    # If a seed is specified don't allow multiple images.
+    if user_seed and num_images > 1:
+        print(SEED_CONFLICT_ERROR)
+        sys.exit(1)
+
+    # Generate timestamp for filename.
+    ts = timestamp()
+
+    for i in range(1, num_images + 1):
+        # Generate a random seed if not specified.
+        current_seed = user_seed if user_seed else random_seed()
+
+        # Sequence number for filename.
+        seq_num = sequence_number(i, num_images_str, num_images)
+
+        # Construct final output filename:
+        # "${OUTPUT_BASE}${SEQ_NUM}_${TIMESTAMP}_${CURRENT_SEED}.png"
+        final_output = f"{output_base}{seq_num}_{ts}_{current_seed}.png"
+
+        print(f"Styling image {i} of {num_images} ({style_name}) at {width}x{height} with seed {current_seed}...")
+        run_command([
+            "mflux-generate-qwen-edit",
+            "--model", "mflux-community/qwen-image-edit-2511-mflux-bf16",
+            "--base-model", "qwen-image-edit",
+            "--image-paths", image_path,
+            "--prompt", prompt,
+            "--negative-prompt", negative_prompt,
+            "--width", str(width),
+            "--height", str(height),
+            "--seed", str(current_seed),
+            "--steps", "40",
+            "--guidance", "4",
+            "--output", final_output,
+        ])
+
+
+def run_upscale(opts):
+    reject_style(opts)
+    image_path = opts["image_path"]
+    output_base = opts["output"]
+    resolution = opts["resolution"]
+
+    # Check required parameters (also catches empty values).
+    if not image_path or not output_base:
+        die("Error: Missing required parameters (--image-path and --output are required).")
+
+    print(f"Upscaling image with {resolution} resolution...")
+    run_command([
+        "mflux-upscale-seedvr2",
+        "--image-path", image_path,
+        "--resolution", resolution,
+        "--softness", "0.5",
+        "--model", "seedvr2-7b",
+        "--output", output_base,
+    ])
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+def main(argv=None):
+    """Run the CLI.  ``argv`` defaults to ``sys.argv[1:]`` when omitted."""
+    if argv is None:
+        argv = sys.argv[1:]
+
+    opts = parse_args(argv)
+
+    # The mode is the commandline switch that chooses the behavior.
+    mode = opts["mode"]
+    if not mode:
+        die("Error: No mode selected.")
+
+    if mode == "generate":
+        run_generate(opts)
+    elif mode == "expand":
+        run_expand(opts)
+    elif mode == "style":
+        run_style(opts)
+    elif mode == "upscale":
+        run_upscale(opts)
+    else:
+        die(f"Unknown mode: {mode}")
+
+
+if __name__ == "__main__":
+    main()
