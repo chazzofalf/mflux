@@ -12,7 +12,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from PIL import Image
 
 import mflux_studio.cli as cli
-from mflux_studio.styles import STYLES, build_prompt, get_style, style_names
+from mflux_studio.styles import (
+    STYLES,
+    Style,
+    build_prompt,
+    get_style,
+    load_style_file,
+    parse_json_style,
+    parse_markdown_style,
+    style_names,
+    temporary_style,
+)
 
 
 class _FakeResult:
@@ -21,8 +31,9 @@ class _FakeResult:
 
 class TestStyles(unittest.TestCase):
     EXPECTED = {
-        "anime", "grayscale_photo", "illustration", "line_art",
-        "photo", "pixar", "simpsons", "sketch",
+        "ancient_carving", "anime", "currency", "gold_coin",
+        "grayscale_photo", "illustration", "line_art", "photo", "pixar",
+        "simpsons", "sketch", "stained_glass",
     }
 
     def test_all_expected_styles_present(self):
@@ -130,6 +141,270 @@ class TestRunStyle(unittest.TestCase):
         self.assertEqual(run.call_count, 2)
 
 
+MARKDOWN_STYLE = """\
+# my_style
+## Positive Prompt
+```
+watercolor wash, soft edges
+```
+## Negative Prompt
+```
+photorealistic, 3d render
+```
+"""
+
+JSON_STYLE = """\
+{
+    "name": "my_style",
+    "positive_prompt": "watercolor wash, soft edges",
+    "negative": "photorealistic, 3d render"
+}
+"""
+
+
+class TestParseMarkdownStyle(unittest.TestCase):
+    def test_parses_name_and_fenced_prompts(self):
+        name, style = parse_markdown_style(MARKDOWN_STYLE)
+        self.assertEqual(name, "my_style")
+        self.assertEqual(style.positive, "watercolor wash, soft edges")
+        self.assertEqual(style.negative, "photorealistic, 3d render")
+
+    def test_multiline_prompts_and_language_tag(self):
+        text = ("# multi\n## Positive Prompt\n```text\nline one\nline two\n```\n"
+                "## Negative Prompt\n```\nno\n```\n")
+        name, style = parse_markdown_style(text)
+        self.assertEqual(name, "multi")
+        self.assertEqual(style.positive, "line one\nline two")
+
+    def test_headings_case_insensitive(self):
+        text = MARKDOWN_STYLE.replace("Positive Prompt", "positive prompt") \
+                             .replace("Negative Prompt", "NEGATIVE PROMPT")
+        self.assertEqual(parse_markdown_style(text)[0], "my_style")
+
+    def test_unfenced_prompts_fallback(self):
+        text = "# plain\n## Positive Prompt\nsome positive\n## Negative Prompt\nsome negative\n"
+        _, style = parse_markdown_style(text)
+        self.assertEqual(style.positive, "some positive")
+        self.assertEqual(style.negative, "some negative")
+
+    def test_missing_name_raises(self):
+        with self.assertRaises(ValueError):
+            parse_markdown_style(MARKDOWN_STYLE.split("\n", 1)[1])
+
+    def test_missing_negative_raises(self):
+        with self.assertRaises(ValueError):
+            parse_markdown_style("# x\n## Positive Prompt\n```\npos\n```\n")
+
+    def test_empty_prompt_raises(self):
+        with self.assertRaises(ValueError):
+            parse_markdown_style("# x\n## Positive Prompt\n```\n```\n"
+                                 "## Negative Prompt\n```\nneg\n```\n")
+
+
+class TestParseJsonStyle(unittest.TestCase):
+    def test_parses_fields(self):
+        name, style = parse_json_style(JSON_STYLE)
+        self.assertEqual(name, "my_style")
+        self.assertEqual(style.positive, "watercolor wash, soft edges")
+        self.assertEqual(style.negative, "photorealistic, 3d render")
+
+    def test_alias_keys_accepted(self):
+        name, style = parse_json_style(
+            '{"name": "alias", "positive": "pos", "negative_prompt": "neg"}')
+        self.assertEqual((name, style), ("alias", Style("pos", "neg")))
+
+    def test_invalid_json_raises(self):
+        with self.assertRaises(ValueError):
+            parse_json_style("{not json")
+
+    def test_non_object_raises(self):
+        with self.assertRaises(ValueError):
+            parse_json_style('["name"]')
+
+    def test_missing_or_empty_field_raises(self):
+        for text in (
+            '{"positive_prompt": "pos", "negative": "neg"}',
+            '{"name": "x", "negative": "neg"}',
+            '{"name": "x", "positive_prompt": "pos"}',
+            '{"name": "x", "positive_prompt": "  ", "negative": "neg"}',
+            '{"name": "x", "positive_prompt": 42, "negative": "neg"}',
+        ):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_json_style(text)
+
+
+class TestLoadStyleFile(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def _write(self, filename, text):
+        path = os.path.join(self.tmp.name, filename)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_dispatches_on_extension(self):
+        name, style = load_style_file(self._write("s.md", MARKDOWN_STYLE))
+        self.assertEqual((name, style.positive), ("my_style", "watercolor wash, soft edges"))
+        name, style = load_style_file(self._write("s.markdown", MARKDOWN_STYLE))
+        self.assertEqual(name, "my_style")
+        name, style = load_style_file(self._write("s.json", JSON_STYLE))
+        self.assertEqual((name, style.negative), ("my_style", "photorealistic, 3d render"))
+
+    def test_unsupported_extension_raises(self):
+        with self.assertRaises(ValueError):
+            load_style_file(self._write("s.txt", MARKDOWN_STYLE))
+
+    def test_missing_file_raises_os_error(self):
+        with self.assertRaises(OSError):
+            load_style_file(os.path.join(self.tmp.name, "nope.md"))
+
+
+class TestStyleExamples(unittest.TestCase):
+    EXPECTED = {
+        "watercolor_professional", "oil_painting_van_gogh",
+        "nes_1980s_raster", "apple_ii_green_screen",
+        "aerial_flower_garden", "crayon_child_drawing",
+        "play_doh_sculpture", "funko_pop_oil_painting",
+        "sky_cloud_drawing", "chalk_sidewalk_drawing",
+    }
+    EXAMPLES = Path(__file__).resolve().parent.parent / "style_examples"
+
+    def test_all_examples_present_in_both_formats(self):
+        self.assertEqual({p.stem for p in self.EXAMPLES.glob("*.md")}, self.EXPECTED)
+        self.assertEqual({p.stem for p in self.EXAMPLES.glob("*.json")}, self.EXPECTED)
+
+    def test_markdown_and_json_versions_agree(self):
+        for name in self.EXPECTED:
+            with self.subTest(name=name):
+                md = load_style_file(self.EXAMPLES / f"{name}.md")
+                js = load_style_file(self.EXAMPLES / f"{name}.json")
+                # Internal name matches the filename, and both formats
+                # carry identical positive/negative prompts.
+                self.assertEqual(md, js)
+                self.assertEqual(md[0], name)
+                self.assertTrue(md[1].positive.strip())
+                self.assertTrue(md[1].negative.strip())
+
+
+class TestTemporaryStyle(unittest.TestCase):
+    def test_registered_then_removed(self):
+        with temporary_style("temp_style", Style("pos", "neg")):
+            self.assertIn("temp_style", style_names())
+            self.assertEqual(get_style("temp_style"), Style("pos", "neg"))
+        self.assertNotIn("temp_style", style_names())
+        with self.assertRaises(ValueError):
+            get_style("temp_style")
+
+    def test_shadowing_builtin_is_restored(self):
+        original = STYLES["pixar"]
+        with temporary_style("pixar", Style("pos", "neg")):
+            self.assertEqual(get_style("pixar"), Style("pos", "neg"))
+        self.assertIs(STYLES["pixar"], original)
+
+    def test_restored_on_exception(self):
+        with self.assertRaises(RuntimeError), temporary_style("boom", Style("p", "n")):
+            raise RuntimeError
+        self.assertNotIn("boom", STYLES)
+
+
+class TestRunFreeformStyle(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.input_path = os.path.join(self.tmp.name, "input.png")
+        Image.new("RGB", (320, 240), color="red").save(self.input_path)
+        self.output_base = os.path.join(self.tmp.name, "out")
+
+    def _base_opts(self, **overrides):
+        opts = {
+            "mode": "style-markdown", "prompt": "", "file": "", "device": "",
+            "image_paths": "", "image_path": self.input_path,
+            "output": self.output_base, "seed": "42",
+            "num_images": "1", "style": "", "style_file": "",
+            "resolution": "2x",
+        }
+        opts.update(overrides)
+        return opts
+
+    def _write(self, filename, text):
+        path = os.path.join(self.tmp.name, filename)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def _run(self, runner, opts):
+        with mock.patch.object(cli, "run_command",
+                                return_value=_FakeResult()) as run:
+            with redirect_stdout(StringIO()):
+                runner(opts)
+        return run
+
+    def _assert_style_command(self, run, style):
+        self.assertEqual(run.call_count, 1)
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[0], "mflux-generate-qwen-edit")
+        prompt, negative = build_prompt(style)
+        self.assertEqual(cmd[cmd.index("--prompt") + 1], prompt)
+        self.assertEqual(cmd[cmd.index("--negative-prompt") + 1], negative)
+        self.assertEqual(cmd[cmd.index("--width") + 1], "320")
+
+    def test_markdown_mode(self):
+        path = self._write("style.md", MARKDOWN_STYLE)
+        run = self._run(cli.run_style_markdown,
+                        self._base_opts(style_file=path))
+        self._assert_style_command(
+            run, Style("watercolor wash, soft edges", "photorealistic, 3d render"))
+        # Temporary: the loaded style must not leak into the registry.
+        self.assertNotIn("my_style", STYLES)
+
+    def test_json_mode(self):
+        path = self._write("style.json", JSON_STYLE)
+        run = self._run(cli.run_style_json, self._base_opts(style_file=path))
+        self._assert_style_command(
+            run, Style("watercolor wash, soft edges", "photorealistic, 3d render"))
+        self.assertNotIn("my_style", STYLES)
+
+    def test_style_mode_with_style_file_dispatches_on_extension(self):
+        for filename, text in (("style.md", MARKDOWN_STYLE), ("style.json", JSON_STYLE)):
+            with self.subTest(filename=filename):
+                run = self._run(cli.run_style,
+                                self._base_opts(mode="style", style_file=self._write(filename, text)))
+                self.assertEqual(run.call_count, 1)
+
+    def test_missing_style_file_dies(self):
+        for runner in (cli.run_style_markdown, cli.run_style_json):
+            with self.subTest(runner=runner.__name__), \
+                    self.assertRaises(SystemExit), redirect_stdout(StringIO()):
+                runner(self._base_opts(style_file=""))
+
+    def test_unreadable_style_file_dies(self):
+        with self.assertRaises(SystemExit), redirect_stdout(StringIO()):
+            cli.run_style_markdown(
+                self._base_opts(style_file=os.path.join(self.tmp.name, "nope.md")))
+
+    def test_malformed_style_file_dies_and_leaves_registry_unchanged(self):
+        before = dict(STYLES)
+        path = self._write("bad.json", "{oops")
+        with self.assertRaises(SystemExit), redirect_stdout(StringIO()):
+            cli.run_style_json(self._base_opts(style_file=path))
+        self.assertEqual(STYLES, before)
+
+    def test_parse_args_style_file(self):
+        opts = cli.parse_args(["--mode", "style-json", "--style-file", "s.json"])
+        self.assertEqual(opts["style_file"], "s.json")
+        self.assertEqual(opts["mode"], "style-json")
+
+    def test_main_dispatches_freeform_modes(self):
+        path = self._write("style.md", MARKDOWN_STYLE)
+        with mock.patch.object(cli, "run_command", return_value=_FakeResult()):
+            with redirect_stdout(StringIO()):
+                cli.main(["--mode", "style-markdown", "--style-file", path,
+                          "--image-path", self.input_path,
+                          "--output", self.output_base, "--seed", "42"])
+
+
 class TestStyleRejectedElsewhere(unittest.TestCase):
     def _opts(self, **overrides):
         opts = {
@@ -152,6 +427,10 @@ class TestStyleRejectedElsewhere(unittest.TestCase):
     def test_upscale_rejects_style(self):
         with self.assertRaises(SystemExit), redirect_stdout(StringIO()):
             cli.run_upscale(self._opts(mode="upscale", image_path="x.png"))
+
+    def test_generate_rejects_style_file(self):
+        with self.assertRaises(SystemExit), redirect_stdout(StringIO()):
+            cli.run_generate(self._opts(mode="generate", style="", style_file="s.md"))
 
 
 if __name__ == "__main__":

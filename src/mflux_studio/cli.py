@@ -12,6 +12,8 @@ Master script that combines the functionality of:
   * upscale_conda.sh             (--mode upscale, seedvr2-7b, 2x/3x)
   * (new)                        (--mode style, qwen-image-edit restyle at
                                   the input image's original size)
+  * (new)                        (--mode style-markdown / style-json,
+                                  freeform style from a Markdown/JSON file)
 
 Note on the conda setup
 -----------------------
@@ -30,7 +32,15 @@ import subprocess
 import sys
 from datetime import datetime
 
-from mflux_studio.styles import build_prompt, get_style, style_names
+from mflux_studio.styles import (
+    build_prompt,
+    get_style,
+    load_style_file,
+    parse_json_style,
+    parse_markdown_style,
+    style_names,
+    temporary_style,
+)
 
 # --- Fixed parameters ---
 # Fixed generation size for --mode generate: the concept is drawn out at a
@@ -131,13 +141,15 @@ def program_name():
 def show_help():
     """Print the usage/help message (mirrors the bash ``show_help``)."""
     prog = program_name()
-    print(f"Usage: {prog} --mode <generate|expand|style|upscale> [options]")
+    print(f"Usage: {prog} --mode <generate|expand|style|style-markdown|style-json|upscale> [options]")
     print("")
     print("Modes (the commandline switch that chooses the behavior):")
-    print("  --mode generate    Generate a new image from a concept/prompt (fixed 1328x1328)")
-    print("  --mode expand      Expand/outpaint an existing image using a device preset")
-    print("  --mode style       Restyle an existing image with the edit model (same size as input)")
-    print("  --mode upscale     Upscale an existing image (seedvr2-7b)")
+    print("  --mode generate       Generate a new image from a concept/prompt (fixed 1328x1328)")
+    print("  --mode expand         Expand/outpaint an existing image using a device preset")
+    print("  --mode style          Restyle an existing image with a built-in style (same size as input)")
+    print("  --mode style-markdown Restyle with a freeform style from a Markdown file (same size as input)")
+    print("  --mode style-json     Restyle with a freeform style from a JSON file (same size as input)")
+    print("  --mode upscale        Upscale an existing image (seedvr2-7b)")
     print("")
     print("Options for --mode generate:")
     print("  --prompt           Text prompt (the concept) for image generation")
@@ -156,10 +168,32 @@ def show_help():
     print("")
     print("Options for --mode style:")
     print("  --style            Artistic style to apply (required): " + ", ".join(style_names()))
+    print("  --style-file       Freeform style file (.md/.markdown or .json) instead of --style")
     print("  --image-path       Path to the image to restyle")
     print("  --output           Base name for the output file (without extension)")
     print("  --seed             Seed for generation (if omitted, a random 32-bit seed is used)")
     print("  --num_images       Number of images to generate (default: 1)")
+    print("")
+    print("Options for --mode style-markdown / --mode style-json:")
+    print("  --style-file       Path to a freeform style file (required; .md for")
+    print("                     style-markdown, .json for style-json)")
+    print("  --image-path       Path to the image to restyle")
+    print("  --output           Base name for the output file (without extension)")
+    print("  --seed             Seed for generation (if omitted, a random 32-bit seed is used)")
+    print("  --num_images       Number of images to generate (default: 1)")
+    print("  Freeform Markdown style file:")
+    print("    # style_name")
+    print("    ## Positive Prompt")
+    print("    ```")
+    print("    The actual positive prompt")
+    print("    ```")
+    print("    ## Negative Prompt")
+    print("    ```")
+    print("    The actual negative prompt")
+    print("    ```")
+    print("  Freeform JSON style file:")
+    print('    {"name": "style_name", "positive_prompt": "The actual positive')
+    print('     prompt", "negative": "The actual negative prompt"}')
     print("")
     print("Options for --mode upscale:")
     print("  --image-path       Path to the image to upscale")
@@ -185,6 +219,9 @@ def show_help():
     print("  style:             --model mflux-community/qwen-image-edit-2511-mflux-bf16")
     print("                     --base-model qwen-image-edit --steps 40 --guidance 4")
     print("                     --width/--height taken from the input image")
+    print("  style-markdown /   same as style, but the style is loaded from a")
+    print("  style-json:        --style-file and registered temporarily in the")
+    print("                     styles dictionary for the run")
 
 
 def die(message=None, show_help_too=True):
@@ -211,6 +248,7 @@ def parse_args(argv):
         "seed": "",
         "num_images": "",
         "style": "",
+        "style_file": "",
         "resolution": "2x",
     }
 
@@ -249,6 +287,9 @@ def parse_args(argv):
         elif arg == "--style":
             opts["style"] = argv[i + 1] if i + 1 < n else ""
             i += 2
+        elif arg in ("--style-file", "--style_file"):
+            opts["style_file"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
         elif arg == "--3x":
             opts["resolution"] = "3x"
             i += 1
@@ -267,9 +308,10 @@ def parse_args(argv):
 # Mode implementations
 # ---------------------------------------------------------------------------
 def reject_style(opts):
-    """Reject ``--style`` in modes other than ``style`` (instead of ignoring it)."""
-    if opts.get("style"):
-        die("Error: --style is only supported for --mode style.")
+    """Reject ``--style``/``--style-file`` outside the style modes."""
+    if opts.get("style") or opts.get("style_file"):
+        die("Error: --style and --style-file are only supported for "
+            "--mode style, style-markdown, or style-json.")
 
 
 def run_generate(opts):
@@ -432,13 +474,21 @@ def run_expand(opts):
 
 
 def run_style(opts):
-    style_name = opts["style"]
-    image_path = opts["image_path"]
-    output_base = opts["output"]
-    user_seed = opts["seed"]
-    num_images_str = opts["num_images"]
-
-    # --style is required for this mode.
+    """Restyle with a built-in ``--style`` name or a ``--style-file``."""
+    style_name = opts.get("style", "")
+    style_file = opts.get("style_file", "")
+    if style_name and style_file:
+        die("Error: Specify only one of --style or --style-file.")
+    if style_file:
+        try:
+            name, style = load_style_file(style_file)
+        except (OSError, ValueError) as e:
+            die(f"Error: {e}")
+        # Register the freeform style temporarily, then select it from the
+        # styles dictionary like a built-in style.
+        with temporary_style(name, style):
+            _run_style(opts, get_style(name), name)
+        return
     if not style_name:
         die("Error: --style is required for --mode style (available styles: "
             + ", ".join(style_names()) + ").")
@@ -446,6 +496,50 @@ def run_style(opts):
         style = get_style(style_name)
     except ValueError as e:
         die(f"Error: {e}")
+    _run_style(opts, style, style_name)
+
+
+def _run_freeform_style(opts, parser, mode_label):
+    """Shared implementation of the freeform style modes.
+
+    ``parser`` is called with the file's text and returns ``(name, Style)``.
+    The loaded style is registered in ``STYLES`` temporarily and selected
+    via :func:`get_style` before the shared styling run.
+    """
+    if opts.get("style"):
+        die(f"Error: --style is not used with --mode {mode_label} "
+            f"(use --style-file instead).")
+    style_file = opts.get("style_file", "")
+    if not style_file:
+        die(f"Error: --style-file is required for --mode {mode_label}.")
+    try:
+        with open(style_file, "r", encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        die(f"Error: Could not read style file '{style_file}': {e}")
+    try:
+        name, style = parser(text, source=style_file)
+    except ValueError as e:
+        die(f"Error: {e}")
+    with temporary_style(name, style):
+        _run_style(opts, get_style(name), name)
+
+
+def run_style_markdown(opts):
+    """Restyle with a freeform style described by a Markdown file."""
+    _run_freeform_style(opts, parse_markdown_style, "style-markdown")
+
+
+def run_style_json(opts):
+    """Restyle with a freeform style described by a JSON file."""
+    _run_freeform_style(opts, parse_json_style, "style-json")
+
+
+def _run_style(opts, style, style_name):
+    image_path = opts["image_path"]
+    output_base = opts["output"]
+    user_seed = opts["seed"]
+    num_images_str = opts["num_images"]
 
     # Check required parameters.
     if not image_path or not output_base:
@@ -548,6 +642,10 @@ def main(argv=None):
         run_expand(opts)
     elif mode == "style":
         run_style(opts)
+    elif mode in ("style-markdown", "style_md", "style-md"):
+        run_style_markdown(opts)
+    elif mode in ("style-json", "style_json", "style-json"):
+        run_style_json(opts)
     elif mode == "upscale":
         run_upscale(opts)
     else:

@@ -25,6 +25,8 @@ per-workflow parameters, device presets, seed handling, and output naming.
 | `generate` | `mflux-generate-qwen` | Generate from a prompt or prompt file | `qwen-image-2512`, 1328×1328, 50 steps, guidance 4.0 |
 | `expand` | `mflux-generate-qwen-edit` | Outpaint an image to a device preset (image first centred on a transparent canvas of the target size) | `qwen-image-edit-2511`, 40 steps, guidance 4 |
 | `style` | `mflux-generate-qwen-edit` | Restyle an image in a built-in style, keeping the input's dimensions | `qwen-image-edit-2511`, 40 steps, guidance 4 |
+| `style-markdown` | `mflux-generate-qwen-edit` | Restyle with a freeform style from a Markdown file, keeping the input's dimensions | `qwen-image-edit-2511`, 40 steps, guidance 4 |
+| `style-json` | `mflux-generate-qwen-edit` | Restyle with a freeform style from a JSON file, keeping the input's dimensions | `qwen-image-edit-2511`, 40 steps, guidance 4 |
 | `upscale` | `mflux-upscale-seedvr2` | Upscale 2× (default) or 3× with `--3x` | `seedvr2-7b`, softness 0.5 |
 
 Device presets for `--mode expand`:
@@ -35,6 +37,9 @@ Device presets for `--mode expand`:
 | `mac_book_pro` | 1584×1056 |
 | `monitor_laptop` | 1664×928 |
 | `phone` | 928×1664 |
+
+Hyphenated / `macbook_*` spellings (`mac-book-pro`, `macbook_pro`,
+`macbook-pro`, `monitor-laptop`) are also accepted as aliases.
 
 ## Prerequisites
 
@@ -52,7 +57,7 @@ Device presets for `--mode expand`:
 ## Installation
 
 ```bash
-git clone https://github.com/chazzofalf/mflux.git
+git clone <repository-url>   # this repository is not published to PyPI
 cd mflux
 
 # With uv (recommended; creates .venv and installs the package editable):
@@ -106,10 +111,59 @@ prepared image is deleted afterwards.
 mflux_studio --mode style --style pixar --image-path input/photo.png --output styled
 ```
 
-Styles: `anime`, `grayscale_photo`, `illustration`, `line_art`, `photo`,
-`pixar`, `simpsons`, `sketch`. Each style supplies a positive prompt
+Styles: `ancient_carving`, `anime`, `currency`, `gold_coin`,
+`grayscale_photo`, `illustration`, `line_art`, `photo`, `pixar`,
+`simpsons`, `sketch`, `stained_glass`. Each style supplies a positive prompt
 fragment and a negative prompt; the output keeps the input image's exact
 width and height.
+
+### Freeform styles (`style-markdown` / `style-json`)
+
+Define a one-off style in a file instead of using a built-in name. The
+loaded style is registered temporarily in the styles dictionary under the
+name from the file, selected for the run, and removed afterwards:
+
+```bash
+mflux_studio --mode style-markdown --style-file my_style.md --image-path input/photo.png --output styled
+mflux_studio --mode style-json --style-file my_style.json --image-path input/photo.png --output styled
+```
+
+(`--mode style --style-file <file>` works too, dispatching on the
+`.md`/`.markdown`/`.json` extension.) Markdown format:
+
+```markdown
+# style_name
+## Positive Prompt
+```
+The actual positive prompt
+```
+## Negative Prompt
+```
+The actual negative prompt
+```
+```
+
+JSON format:
+
+```json
+{
+    "name": "style_name",
+    "positive_prompt": "The actual positive prompt",
+    "negative": "The actual negative prompt"
+}
+```
+
+Ready-made examples live in `style_examples/`, each in both formats
+(`<name>.md` and `<name>.json` with identical prompts):
+`watercolor_professional`, `oil_painting_van_gogh`, `nes_1980s_raster`,
+`apple_ii_green_screen`, `aerial_flower_garden`, `crayon_child_drawing`,
+`play_doh_sculpture`, `funko_pop_oil_painting`, `sky_cloud_drawing`, and
+`chalk_sidewalk_drawing`. For example:
+
+```bash
+mflux_studio --mode style-markdown --style-file style_examples/watercolor_professional.md --image-path input/photo.png --output styled
+mflux_studio --mode style-json --style-file style_examples/nes_1980s_raster.json --image-path input/photo.png --output styled
+```
 
 ### Upscale
 
@@ -180,13 +234,15 @@ Standalone scripts for turning PDFs into Markdown, installed from
 .
 ├── pyproject.toml            # mflux_studio package definition (uv_build)
 ├── src/mflux_studio/         # the CLI package
-│   ├── cli.py                # argument parsing and the four modes
-│   ├── styles.py             # built-in styles for --mode style
+│   ├── __init__.py           # package marker, __version__, re-export of main
+│   ├── cli.py                # argument parsing and the six modes
+│   ├── styles.py             # built-in styles and freeform style-file parsers
 │   ├── prepare_expansion.py  # transparent-canvas pre-padding for --mode expand
 │   └── __main__.py           # python -m mflux_studio
 ├── bin/mflux_studio          # install-free launcher
 ├── mflux_cli.py              # backward-compatible shim
 ├── app.py / templates/       # Flask web UI
+├── style_examples/           # freeform style examples, paired .md/.json files
 ├── tests/test_styles.py      # unittest suite for --mode style
 ├── *.sh                      # legacy Bash workflows
 └── *.py (root)               # PDF/OCR utilities and root prepare_expansion.py
@@ -196,10 +252,11 @@ Standalone scripts for turning PDFs into Markdown, installed from
 
 ```bash
 uv sync
-uv run python -m unittest discover -s tests -v   # 14 tests, all using stdlib unittest
+uv run python -m unittest discover -s tests -v   # 43 tests, all using stdlib unittest
 ```
 
-The test suite covers the style registry and `--mode style` (mocking the
+The test suite covers the style registry, the freeform Markdown/JSON style
+parsers, and the `style`/`style-markdown`/`style-json` modes (mocking the
 underlying `mflux-*` invocation); `pytest` is not used. The package version
 is `0.1.0`.
 
