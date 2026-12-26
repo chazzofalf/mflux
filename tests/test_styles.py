@@ -267,6 +267,8 @@ class TestStyleExamples(unittest.TestCase):
         "nes_1980s_raster", "apple_ii_green_screen",
         "aerial_flower_garden", "crayon_child_drawing",
         "play_doh_sculpture", "funko_pop_oil_painting",
+        "funko_pop_oil_painting_fixed_for_zethana",
+        "funko_pop_oil_painting_zethana",
         "sky_cloud_drawing", "chalk_sidewalk_drawing",
     }
     EXAMPLES = Path(__file__).resolve().parent.parent / "style_examples"
