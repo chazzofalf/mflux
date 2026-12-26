@@ -270,6 +270,7 @@ class TestStyleExamples(unittest.TestCase):
         "funko_pop_oil_painting_fixed_for_zethana",
         "funko_pop_oil_painting_zethana",
         "sky_cloud_drawing", "chalk_sidewalk_drawing",
+        "psychedelic_visionary_sacred_geometry",
     }
     EXAMPLES = Path(__file__).resolve().parent.parent / "style_examples"
 
