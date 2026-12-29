@@ -4,7 +4,9 @@ mflux_studio.cli
 The ``mflux_studio`` command-line interface (converted from ``mflux_cli.py``).
 
 Master script that combines the functionality of:
-  * generate_concept_conda.sh    (--mode generate, fixed 1328x1328)
+  * generate_concept_conda.sh    (--mode generate, default 1328x1328, or a
+                                  --device preset: ipad, mac_book_pro,
+                                  monitor_laptop, or phone)
   * ipad.sh                      (--mode expand --device ipad, 1472x1104)
   * mac_book_pro.sh              (--mode expand --device mac_book_pro, 1584x1056)
   * monitor_laptop_expand.sh     (--mode expand --device monitor_laptop, 1664x928)
@@ -43,20 +45,31 @@ from mflux_studio.styles import (
 )
 
 # --- Fixed parameters ---
-# Fixed generation size for --mode generate: the concept is drawn out at a
-# set resolution.
+# Default generation size for --mode generate when no --device preset is
+# given: the concept is drawn out at a set resolution.
 GEN_WIDTH = 1328
 GEN_HEIGHT = 1328
 
-# Device presets for --mode expand (from the device wrapper scripts).
-IPAD_WIDTH = 1472
-IPAD_HEIGHT = 1104
-MAC_BOOK_PRO_WIDTH = 1584
-MAC_BOOK_PRO_HEIGHT = 1056
-MONITOR_LAPTOP_WIDTH = 1664
-MONITOR_LAPTOP_HEIGHT = 928
-PHONE_WIDTH = 928
-PHONE_HEIGHT = 1664
+# Named size presets, shared by --mode generate and --mode expand (the
+# device presets are from the device wrapper scripts; ``square`` is the
+# original --mode generate resolution).  --mode generate defaults to
+# GEN_WIDTH x GEN_HEIGHT (i.e. ``square``) when no preset is given;
+# --mode expand requires one.
+DEVICE_PRESETS = {
+    "square": (GEN_WIDTH, GEN_HEIGHT),
+    "ipad": (1472, 1104),
+    "mac_book_pro": (1584, 1056),
+    "monitor_laptop": (1664, 928),
+    "phone": (928, 1664),
+}
+
+# Accepted spellings for the preset names above.
+DEVICE_ALIASES = {
+    "mac-book-pro": "mac_book_pro",
+    "macbook_pro": "mac_book_pro",
+    "macbook-pro": "mac_book_pro",
+    "monitor-laptop": "monitor_laptop",
+}
 
 # Default expansion prompt (taken from the device wrapper scripts).
 DEFAULT_EXPAND_PROMPT = "Extend the image beyond its boundaries using outpainting."
@@ -138,13 +151,37 @@ def program_name():
     return prog or "mflux_studio"
 
 
+def preset_names():
+    """Return the canonical preset names, in definition order."""
+    return ", ".join(DEVICE_PRESETS)
+
+
+def lookup_device_preset(name):
+    """Return the ``(width, height)`` for a preset name, or ``None``.
+
+    Accepts the canonical names in :data:`DEVICE_PRESETS` as well as the
+    hyphenated / ``macbook_*`` spellings in :data:`DEVICE_ALIASES`.
+    """
+    if not name:
+        return None
+    return DEVICE_PRESETS.get(DEVICE_ALIASES.get(name, name))
+
+
+def opts_device(opts):
+    """Return the preset requested via ``--device`` (or its aliases).
+
+    ``--size`` and ``--preset`` are accepted as aliases for ``--device``.
+    """
+    return opts.get("device") or opts.get("size") or opts.get("preset") or ""
+
+
 def show_help():
     """Print the usage/help message (mirrors the bash ``show_help``)."""
     prog = program_name()
     print(f"Usage: {prog} --mode <generate|expand|style|style-markdown|style-json|upscale> [options]")
     print("")
     print("Modes (the commandline switch that chooses the behavior):")
-    print("  --mode generate       Generate a new image from a concept/prompt (fixed 1328x1328)")
+    print("  --mode generate       Generate a new image from a concept/prompt (default 1328x1328, or a device preset)")
     print("  --mode expand         Expand/outpaint an existing image using a device preset")
     print("  --mode style          Restyle an existing image with a built-in style (same size as input)")
     print("  --mode style-markdown Restyle with a freeform style from a Markdown file (same size as input)")
@@ -154,12 +191,14 @@ def show_help():
     print("Options for --mode generate:")
     print("  --prompt           Text prompt (the concept) for image generation")
     print("  --file             File containing the concept/prompt for image generation")
+    print("  --device           Named size preset: " + preset_names()
+          + f" (default: {GEN_WIDTH}x{GEN_HEIGHT})")
     print("  --output           Base name for the output file (without extension)")
     print("  --seed             Seed for generation (if omitted, a random 32-bit seed is used)")
     print("  --num_images       Number of images to generate (default: 1)")
     print("")
     print("Options for --mode expand:")
-    print("  --device           Device preset: ipad, mac_book_pro, monitor_laptop, or phone")
+    print("  --device           Device preset: " + preset_names())
     print("  --image-paths      Path(s) to the base image(s)")
     print("  --output           Base name for the output file (without extension)")
     print("  --prompt           Text prompt for expansion (default: \"Extend the image beyond its boundaries using outpainting.\")")
@@ -204,16 +243,17 @@ def show_help():
     print("  --help             Show this help message")
     print("")
     print("Fixed parameters:")
-    print(f"  generate:          --width {GEN_WIDTH} --height {GEN_HEIGHT}")
+    print(f"  generate:          --width {GEN_WIDTH} --height {GEN_HEIGHT} (default)")
     print("                     --model mflux-community/qwen-image-2512-mflux-bf16")
     print("                     --base-model qwen-image --steps 50 --guidance 4.0")
+    print("                     device presets (--device, optional):")
+    for name, (width, height) in DEVICE_PRESETS.items():
+        print(f"                       {name:<16} {width}x{height}")
     print("  expand:            --model mflux-community/qwen-image-edit-2511-mflux-bf16")
     print("                     --base-model qwen-image-edit --steps 40 --guidance 4")
-    print("                     device presets:")
-    print(f"                       ipad            {IPAD_WIDTH}x{IPAD_HEIGHT}")
-    print(f"                       mac_book_pro    {MAC_BOOK_PRO_WIDTH}x{MAC_BOOK_PRO_HEIGHT}")
-    print(f"                       monitor_laptop  {MONITOR_LAPTOP_WIDTH}x{MONITOR_LAPTOP_HEIGHT}")
-    print(f"                       phone           {PHONE_WIDTH}x{PHONE_HEIGHT}")
+    print("                     device presets (--device, required):")
+    for name, (width, height) in DEVICE_PRESETS.items():
+        print(f"                       {name:<16} {width}x{height}")
     print("  upscale:           --resolution 2x (default) or 3x (with --3x)")
     print("                     --softness 0.5 --model seedvr2-7b")
     print("  style:             --model mflux-community/qwen-image-edit-2511-mflux-bf16")
@@ -242,6 +282,8 @@ def parse_args(argv):
         "prompt": "",
         "file": "",
         "device": "",
+        "size": "",
+        "preset": "",
         "image_paths": "",
         "image_path": "",
         "output": "",
@@ -268,6 +310,12 @@ def parse_args(argv):
             i += 2
         elif arg == "--device":
             opts["device"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
+        elif arg == "--size":
+            opts["size"] = argv[i + 1] if i + 1 < n else ""
+            i += 2
+        elif arg == "--preset":
+            opts["preset"] = argv[i + 1] if i + 1 < n else ""
             i += 2
         elif arg == "--image-paths":
             opts["image_paths"] = argv[i + 1] if i + 1 < n else ""
@@ -349,8 +397,19 @@ def run_generate(opts):
         print(SEED_CONFLICT_ERROR)
         sys.exit(1)
 
-    width = GEN_WIDTH
-    height = GEN_HEIGHT
+    # A --device preset picks the size, as in --mode expand; omit it for the
+    # default GEN_WIDTH x GEN_HEIGHT.
+    device = opts_device(opts)
+    if device:
+        size = lookup_device_preset(device)
+        if size is None:
+            die(f"Error: Unknown --device '{device}' for --mode generate "
+                f"({preset_names()}, or omit --device for the default "
+                f"{GEN_WIDTH}x{GEN_HEIGHT}).")
+        width, height = size
+    else:
+        width = GEN_WIDTH
+        height = GEN_HEIGHT
 
     # Generate timestamp for filename.
     ts = timestamp()
@@ -383,7 +442,7 @@ def run_generate(opts):
 
 def run_expand(opts):
     reject_style(opts)
-    device = opts["device"]
+    device = opts_device(opts)
     image_paths = opts["image_paths"]
     output_base = opts["output"]
     prompt = opts["prompt"]
@@ -391,16 +450,10 @@ def run_expand(opts):
     num_images_str = opts["num_images"]
 
     # The device preset chooses the fixed width/height.
-    if device == "ipad":
-        width, height = IPAD_WIDTH, IPAD_HEIGHT
-    elif device in ("mac_book_pro", "mac-book-pro", "macbook_pro", "macbook-pro"):
-        width, height = MAC_BOOK_PRO_WIDTH, MAC_BOOK_PRO_HEIGHT
-    elif device in ("monitor_laptop", "monitor-laptop"):
-        width, height = MONITOR_LAPTOP_WIDTH, MONITOR_LAPTOP_HEIGHT
-    elif device == "phone":
-        width, height = PHONE_WIDTH, PHONE_HEIGHT
-    else:
-        die("Error: --device is required for --mode expand (ipad, mac_book_pro, monitor_laptop, or phone).")
+    size = lookup_device_preset(device)
+    if size is None:
+        die(f"Error: --device is required for --mode expand ({preset_names()}).")
+    width, height = size
 
     # Check required parameters.
     if not image_paths or not output_base:

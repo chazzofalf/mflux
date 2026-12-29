@@ -22,17 +22,19 @@ per-workflow parameters, device presets, seed handling, and output naming.
 
 | Mode | Command | What it does | Fixed parameters |
 |---|---|---|---|
-| `generate` | `mflux-generate-qwen` | Generate from a prompt or prompt file | `qwen-image-2512`, 1328×1328, 50 steps, guidance 4.0 |
+| `generate` | `mflux-generate-qwen` | Generate from a prompt or prompt file | `qwen-image-2512`, 1328×1328 default or a device preset, 50 steps, guidance 4.0 |
 | `expand` | `mflux-generate-qwen-edit` | Outpaint an image to a device preset (image first centred on a transparent canvas of the target size) | `qwen-image-edit-2511`, 40 steps, guidance 4 |
 | `style` | `mflux-generate-qwen-edit` | Restyle an image in a built-in style, keeping the input's dimensions | `qwen-image-edit-2511`, 40 steps, guidance 4 |
 | `style-markdown` | `mflux-generate-qwen-edit` | Restyle with a freeform style from a Markdown file, keeping the input's dimensions | `qwen-image-edit-2511`, 40 steps, guidance 4 |
 | `style-json` | `mflux-generate-qwen-edit` | Restyle with a freeform style from a JSON file, keeping the input's dimensions | `qwen-image-edit-2511`, 40 steps, guidance 4 |
 | `upscale` | `mflux-upscale-seedvr2` | Upscale 2× (default) or 3× with `--3x` | `seedvr2-7b`, softness 0.5 |
 
-Device presets for `--mode expand`:
+Named size presets, shared by `--mode generate` (optional; omit `--device`
+for the default 1328×1328) and `--mode expand` (required):
 
 | Device | Size |
 |---|---|
+| `square` | 1328×1328 (the original generate resolution) |
 | `ipad` | 1472×1104 |
 | `mac_book_pro` | 1584×1056 |
 | `monitor_laptop` | 1664×928 |
@@ -87,11 +89,14 @@ mflux_studio --help
 ```bash
 mflux_studio --mode generate --prompt "a watercolor fox" --output fox --num_images 3
 mflux_studio --mode generate --file my_concept.md --output fox --seed 12345
+mflux_studio --mode generate --prompt "a watercolor fox" --device phone --output fox
 ```
 
-`--file` reads the whole prompt from a text file (handy for long concept
-specs such as those in `all_example_prompts.md`). Default: 1 image, random
-seed.
+`--device` selects one of the named size presets above (`square`, `ipad`,
+`mac_book_pro`, `monitor_laptop`, `phone`); without it, generate uses the
+default 1328×1328. `--file` reads the whole prompt from a text file (handy
+for long concept specs such as those in `all_example_prompts.md`). Default:
+1 image, random seed.
 
 ### Expand (outpaint)
 
@@ -252,13 +257,13 @@ Standalone scripts for turning PDFs into Markdown, installed from
 
 ```bash
 uv sync
-uv run python -m unittest discover -s tests -v   # 43 tests, all using stdlib unittest
+uv run python -m unittest discover -s tests -v   # 56 tests, all using stdlib unittest
 ```
 
 The test suite covers the style registry, the freeform Markdown/JSON style
-parsers, and the `style`/`style-markdown`/`style-json` modes (mocking the
-underlying `mflux-*` invocation); `pytest` is not used. The package version
-is `0.1.0`.
+parsers, the `generate` device-preset sizes (shared with `expand`), and the
+`style`/`style-markdown`/`style-json` modes (mocking the underlying `mflux-*`
+invocation); `pytest` is not used. The package version is `0.1.0`.
 
 ## License
 

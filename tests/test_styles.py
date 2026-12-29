@@ -141,6 +141,158 @@ class TestRunStyle(unittest.TestCase):
         self.assertEqual(run.call_count, 2)
 
 
+class TestDevicePresets(unittest.TestCase):
+    EXPECTED = {
+        "square": (1328, 1328),
+        "ipad": (1472, 1104),
+        "mac_book_pro": (1584, 1056),
+        "monitor_laptop": (1664, 928),
+        "phone": (928, 1664),
+    }
+
+    def test_presets_match_expand_sizes(self):
+        self.assertEqual(cli.DEVICE_PRESETS, self.EXPECTED)
+
+    def test_square_is_the_original_generate_resolution(self):
+        self.assertEqual(cli.DEVICE_PRESETS["square"],
+                         (cli.GEN_WIDTH, cli.GEN_HEIGHT))
+
+    def test_lookup_canonical_and_aliases(self):
+        for name, size in self.EXPECTED.items():
+            self.assertEqual(cli.lookup_device_preset(name), size)
+        for alias, canonical in (
+            ("mac-book-pro", "mac_book_pro"),
+            ("macbook_pro", "mac_book_pro"),
+            ("macbook-pro", "mac_book_pro"),
+            ("monitor-laptop", "monitor_laptop"),
+        ):
+            self.assertEqual(cli.lookup_device_preset(alias), self.EXPECTED[canonical])
+
+    def test_lookup_unknown_or_empty_is_none(self):
+        self.assertIsNone(cli.lookup_device_preset(""))
+        self.assertIsNone(cli.lookup_device_preset("tablet"))
+
+    def test_parse_args_device_and_alias_flags(self):
+        for flag, key in (("--device", "device"), ("--size", "size"), ("--preset", "preset")):
+            with self.subTest(flag=flag):
+                opts = cli.parse_args(["--mode", "generate", flag, "phone"])
+                self.assertEqual(opts[key], "phone")
+                self.assertEqual(cli.opts_device(opts), "phone")
+
+
+class TestRunGenerate(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.output_base = os.path.join(self.tmp.name, "out")
+
+    def _base_opts(self, **overrides):
+        opts = {
+            "mode": "generate", "prompt": "a watercolor fox", "file": "",
+            "device": "", "size": "", "preset": "", "image_paths": "",
+            "image_path": "", "output": self.output_base, "seed": "42",
+            "num_images": "1", "style": "", "style_file": "",
+            "resolution": "2x",
+        }
+        opts.update(overrides)
+        return opts
+
+    def _run(self, opts):
+        with mock.patch.object(cli, "run_command",
+                               return_value=_FakeResult()) as run:
+            with redirect_stdout(StringIO()):
+                cli.run_generate(opts)
+        return run
+
+    def test_default_size_without_device(self):
+        run = self._run(self._base_opts())
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[0], "mflux-generate-qwen")
+        self.assertEqual(cmd[cmd.index("--width") + 1], "1328")
+        self.assertEqual(cmd[cmd.index("--height") + 1], "1328")
+        self.assertEqual(cmd[cmd.index("--steps") + 1], "50")
+        self.assertEqual(cmd[cmd.index("--guidance") + 1], "4.0")
+        self.assertEqual(cmd[cmd.index("--seed") + 1], "42")
+
+    def test_each_device_preset(self):
+        for name, (width, height) in TestDevicePresets.EXPECTED.items():
+            with self.subTest(device=name):
+                run = self._run(self._base_opts(device=name))
+                cmd = run.call_args.args[0]
+                self.assertEqual(cmd[cmd.index("--width") + 1], str(width))
+                self.assertEqual(cmd[cmd.index("--height") + 1], str(height))
+
+    def test_device_aliases(self):
+        for alias, (width, height) in (
+            ("mac-book-pro", (1584, 1056)),
+            ("macbook-pro", (1584, 1056)),
+            ("monitor-laptop", (1664, 928)),
+        ):
+            with self.subTest(device=alias):
+                run = self._run(self._base_opts(device=alias))
+                cmd = run.call_args.args[0]
+                self.assertEqual(cmd[cmd.index("--width") + 1], str(width))
+                self.assertEqual(cmd[cmd.index("--height") + 1], str(height))
+
+    def test_size_and_preset_flag_aliases(self):
+        for key, name, (width, height) in (
+            ("size", "phone", (928, 1664)),
+            ("preset", "ipad", (1472, 1104)),
+        ):
+            with self.subTest(**{key: name}):
+                run = self._run(self._base_opts(**{key: name}))
+                cmd = run.call_args.args[0]
+                self.assertEqual(cmd[cmd.index("--width") + 1], str(width))
+                self.assertEqual(cmd[cmd.index("--height") + 1], str(height))
+
+    def test_unknown_device_dies_without_running(self):
+        with mock.patch.object(cli, "run_command",
+                               return_value=_FakeResult()) as run:
+            with self.assertRaises(SystemExit) as ctx, redirect_stdout(StringIO()):
+                cli.run_generate(self._base_opts(device="tablet"))
+        self.assertEqual(ctx.exception.code, 1)
+        run.assert_not_called()
+
+    def test_main_dispatches_generate_with_device(self):
+        with mock.patch.object(cli, "run_command", return_value=_FakeResult()) as run:
+            with redirect_stdout(StringIO()):
+                cli.main(["--mode", "generate", "--prompt", "a fox",
+                          "--device", "phone", "--output", self.output_base,
+                          "--seed", "42"])
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--width") + 1], "928")
+        self.assertEqual(cmd[cmd.index("--height") + 1], "1664")
+
+    def test_expand_still_uses_shared_preset(self):
+        with mock.patch.object(cli, "run_command",
+                               return_value=_FakeResult()) as run:
+            with redirect_stdout(StringIO()):
+                cli.run_expand(self._base_opts(
+                    mode="expand", device="phone",
+                    image_paths=os.path.join(self.tmp.name, "in.png"),
+                    num_images="1"))
+        self.assertEqual(run.call_count, 2)
+        prep_cmd, edit_cmd = run.call_args_list[0].args[0], run.call_args_list[1].args[0]
+        self.assertEqual(prep_cmd[prep_cmd.index("--width") + 1], "928")
+        self.assertEqual(prep_cmd[prep_cmd.index("--height") + 1], "1664")
+        self.assertEqual(edit_cmd[edit_cmd.index("--width") + 1], "928")
+        self.assertEqual(edit_cmd[edit_cmd.index("--height") + 1], "1664")
+
+    def test_expand_square_uses_generate_default_size(self):
+        with mock.patch.object(cli, "run_command",
+                               return_value=_FakeResult()) as run:
+            with redirect_stdout(StringIO()):
+                cli.run_expand(self._base_opts(
+                    mode="expand", device="square",
+                    image_paths=os.path.join(self.tmp.name, "in.png"),
+                    num_images="1"))
+        self.assertEqual(run.call_count, 2)
+        prep_cmd, edit_cmd = run.call_args_list[0].args[0], run.call_args_list[1].args[0]
+        for cmd in (prep_cmd, edit_cmd):
+            self.assertEqual(cmd[cmd.index("--width") + 1], "1328")
+            self.assertEqual(cmd[cmd.index("--height") + 1], "1328")
+
+
 MARKDOWN_STYLE = """\
 # my_style
 ## Positive Prompt
