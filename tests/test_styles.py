@@ -560,6 +560,115 @@ class TestRunFreeformStyle(unittest.TestCase):
                           "--output", self.output_base, "--seed", "42"])
 
 
+class TestTurboMode(unittest.TestCase):
+    """--turbo: 8-step Lightning LoRA, guidance 1.0, draft quality."""
+
+    GENERATE_LORA = ("lightx2v/Qwen-Image-2512-Lightning:"
+                     "Qwen-Image-2512-Lightning-8steps-V1.0-bf16.safetensors")
+    EDIT_LORA = ("lightx2v/Qwen-Image-Edit-2511-Lightning:"
+                 "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors")
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.input_path = os.path.join(self.tmp.name, "input.png")
+        Image.new("RGB", (320, 240), color="red").save(self.input_path)
+        self.output_base = os.path.join(self.tmp.name, "out")
+
+    def _opts(self, **overrides):
+        opts = {
+            "mode": "generate", "prompt": "a watercolor fox", "file": "",
+            "device": "", "size": "", "preset": "", "image_paths": "",
+            "image_path": self.input_path, "output": self.output_base,
+            "seed": "42", "num_images": "1", "style": "", "style_file": "",
+            "resolution": "2x", "turbo": True,
+        }
+        opts.update(overrides)
+        return opts
+
+    def _run(self, runner, opts):
+        with mock.patch.object(cli, "run_command",
+                                return_value=_FakeResult()) as run:
+            with redirect_stdout(StringIO()):
+                runner(opts)
+        return run
+
+    def _assert_turbo_command(self, cmd, expected_lora):
+        self.assertEqual(cmd.count("--lora"), 1)
+        self.assertEqual(cmd[cmd.index("--lora") + 1], expected_lora)
+        self.assertEqual(cmd.count("--steps"), 1)
+        self.assertEqual(cmd[cmd.index("--steps") + 1], "8")
+        self.assertEqual(cmd.count("--guidance"), 1)
+        self.assertEqual(cmd[cmd.index("--guidance") + 1], "1.0")
+
+    def test_lora_constants_match_base_models(self):
+        self.assertEqual(cli.TURBO_LORAS, {
+            "generate": self.GENERATE_LORA, "edit": self.EDIT_LORA})
+        self.assertEqual(cli.TURBO_STEPS, "8")
+        self.assertEqual(cli.TURBO_GUIDANCE, "1.0")
+
+    def test_parse_args_turbo_defaults_off(self):
+        self.assertIs(cli.parse_args(["--mode", "generate"])["turbo"], False)
+        opts = cli.parse_args(["--mode", "generate", "--turbo"])
+        self.assertIs(opts["turbo"], True)
+
+    def test_generate_turbo_uses_2512_lightning_lora(self):
+        run = self._run(cli.run_generate, self._opts())
+        self.assertEqual(run.call_count, 1)
+        self._assert_turbo_command(run.call_args.args[0], self.GENERATE_LORA)
+        self.assertEqual(run.call_args.args[0][0], "mflux-generate-qwen")
+
+    def test_generate_without_turbo_has_no_lora(self):
+        run = self._run(cli.run_generate, self._opts(turbo=False))
+        cmd = run.call_args.args[0]
+        self.assertNotIn("--lora", cmd)
+        self.assertEqual(cmd[cmd.index("--steps") + 1], "50")
+        self.assertEqual(cmd[cmd.index("--guidance") + 1], "4.0")
+
+    def test_expand_turbo_uses_2511_lightning_lora_on_edit_only(self):
+        run = self._run(cli.run_expand, self._opts(
+            mode="expand", device="phone", image_paths=self.input_path,
+            num_images="1"))
+        self.assertEqual(run.call_count, 2)
+        prep_cmd, edit_cmd = (c.args[0] for c in run.call_args_list)
+        # Pre-padding is not a generation: no LoRA, no sampling args.
+        self.assertNotIn("--lora", prep_cmd)
+        self._assert_turbo_command(edit_cmd, self.EDIT_LORA)
+        self.assertEqual(edit_cmd[0], "mflux-generate-qwen-edit")
+
+    def test_style_turbo_uses_2511_lightning_lora(self):
+        run = self._run(cli.run_style, self._opts(mode="style", style="pixar"))
+        self.assertEqual(run.call_count, 1)
+        self._assert_turbo_command(run.call_args.args[0], self.EDIT_LORA)
+
+    def test_style_json_turbo_uses_2511_lightning_lora(self):
+        path = os.path.join(self.tmp.name, "style.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(JSON_STYLE)
+        run = self._run(cli.run_style_json, self._opts(
+            mode="style-json", style_file=path))
+        self.assertEqual(run.call_count, 1)
+        self._assert_turbo_command(run.call_args.args[0], self.EDIT_LORA)
+
+    def test_upscale_rejects_turbo(self):
+        with mock.patch.object(cli, "run_command",
+                                return_value=_FakeResult()) as run:
+            with self.assertRaises(SystemExit) as ctx, redirect_stdout(StringIO()):
+                cli.run_upscale(self._opts(mode="upscale",
+                                            image_path=self.input_path))
+        self.assertEqual(ctx.exception.code, 1)
+        run.assert_not_called()
+
+    def test_main_dispatches_generate_with_turbo(self):
+        with mock.patch.object(cli, "run_command",
+                                return_value=_FakeResult()) as run:
+            with redirect_stdout(StringIO()):
+                cli.main(["--mode", "generate", "--prompt", "a fox",
+                          "--output", self.output_base, "--seed", "42",
+                          "--turbo"])
+        self._assert_turbo_command(run.call_args.args[0], self.GENERATE_LORA)
+
+
 class TestStyleRejectedElsewhere(unittest.TestCase):
     def _opts(self, **overrides):
         opts = {

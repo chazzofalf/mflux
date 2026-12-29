@@ -80,6 +80,23 @@ SEED_CONFLICT_ERROR = (
     "(it doesn't make sense if the images are all the same)."
 )
 
+# Turbo (draft) mode: --turbo swaps the full-quality sampling settings for
+# an 8-step Lightning distillation LoRA matched to the base model in use
+# (qwen-image-2512 for --mode generate, qwen-image-edit-2511 for the edit
+# modes).  The LoRAs are referenced in mflux's ``repo:filename`` collection
+# format (see ``--lora`` in the mflux help); the bf16 files match the bf16
+# base models above.  A distilled LoRA is trained for 8 steps at guidance
+# (true_cfg_scale) 1.0, so the usual guidance 4.0/4 must not be kept.
+# Output is draft quality: fast iteration, not final artwork.
+TURBO_STEPS = "8"
+TURBO_GUIDANCE = "1.0"
+TURBO_LORAS = {
+    "generate": "lightx2v/Qwen-Image-2512-Lightning:"
+                "Qwen-Image-2512-Lightning-8steps-V1.0-bf16.safetensors",
+    "edit": "lightx2v/Qwen-Image-Edit-2511-Lightning:"
+            "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors",
+}
+
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -196,6 +213,7 @@ def show_help():
     print("  --output           Base name for the output file (without extension)")
     print("  --seed             Seed for generation (if omitted, a random 32-bit seed is used)")
     print("  --num_images       Number of images to generate (default: 1)")
+    print("  --turbo            Draft quality: 8 steps with the Lightning LoRA (see Fixed parameters)")
     print("")
     print("Options for --mode expand:")
     print("  --device           Device preset: " + preset_names())
@@ -204,6 +222,7 @@ def show_help():
     print("  --prompt           Text prompt for expansion (default: \"Extend the image beyond its boundaries using outpainting.\")")
     print("  --seed             Seed for generation (if omitted, a random 32-bit seed is used)")
     print("  --num_images       Number of images to generate (default: 13)")
+    print("  --turbo            Draft quality: 8 steps with the Lightning LoRA (see Fixed parameters)")
     print("")
     print("Options for --mode style:")
     print("  --style            Artistic style to apply (required): " + ", ".join(style_names()))
@@ -212,6 +231,7 @@ def show_help():
     print("  --output           Base name for the output file (without extension)")
     print("  --seed             Seed for generation (if omitted, a random 32-bit seed is used)")
     print("  --num_images       Number of images to generate (default: 1)")
+    print("  --turbo            Draft quality: 8 steps with the Lightning LoRA (see Fixed parameters)")
     print("")
     print("Options for --mode style-markdown / --mode style-json:")
     print("  --style-file       Path to a freeform style file (required; .md for")
@@ -220,6 +240,7 @@ def show_help():
     print("  --output           Base name for the output file (without extension)")
     print("  --seed             Seed for generation (if omitted, a random 32-bit seed is used)")
     print("  --num_images       Number of images to generate (default: 1)")
+    print("  --turbo            Draft quality: 8 steps with the Lightning LoRA (see Fixed parameters)")
     print("  Freeform Markdown style file:")
     print("    # style_name")
     print("    ## Positive Prompt")
@@ -262,6 +283,12 @@ def show_help():
     print("  style-markdown /   same as style, but the style is loaded from a")
     print("  style-json:        --style-file and registered temporarily in the")
     print("                     styles dictionary for the run")
+    print("  turbo (--turbo):   draft quality for generate/expand/style*:")
+    print("                     --steps 8 --guidance 1.0 with an 8-step Lightning")
+    print("                     LoRA (bf16, downloaded on first use):")
+    print("                       generate:  " + TURBO_LORAS["generate"])
+    print("                       edit:      " + TURBO_LORAS["edit"])
+    print("                     Not available for --mode upscale.")
 
 
 def die(message=None, show_help_too=True):
@@ -292,6 +319,7 @@ def parse_args(argv):
         "style": "",
         "style_file": "",
         "resolution": "2x",
+        "turbo": False,
     }
 
     i = 0
@@ -341,6 +369,9 @@ def parse_args(argv):
         elif arg == "--3x":
             opts["resolution"] = "3x"
             i += 1
+        elif arg == "--turbo":
+            opts["turbo"] = True
+            i += 1
         elif arg in ("-h", "--help"):
             show_help()
             sys.exit(0)
@@ -360,6 +391,26 @@ def reject_style(opts):
     if opts.get("style") or opts.get("style_file"):
         die("Error: --style and --style-file are only supported for "
             "--mode style, style-markdown, or style-json.")
+
+
+def reject_turbo(opts):
+    """Reject ``--turbo`` where no Lightning LoRA applies (upscale)."""
+    if opts.get("turbo"):
+        die("Error: --turbo is only supported for --mode generate, expand, "
+            "style, style-markdown, and style-json.")
+
+
+def sampling_args(opts, kind, steps, guidance):
+    """Return ``(steps, guidance, lora_args)`` for a generation command.
+
+    With ``--turbo`` the fixed draft settings (8 steps, guidance 1.0, and
+    the Lightning LoRA for ``kind`` -- ``"generate"`` or ``"edit"``) replace
+    the caller's full-quality ``steps``/``guidance``; otherwise the caller's
+    settings are returned unchanged with no LoRA args.
+    """
+    if opts.get("turbo"):
+        return TURBO_STEPS, TURBO_GUIDANCE, ["--lora", TURBO_LORAS[kind]]
+    return steps, guidance, []
 
 
 def run_generate(opts):
@@ -414,6 +465,9 @@ def run_generate(opts):
     # Generate timestamp for filename.
     ts = timestamp()
 
+    steps, guidance, lora_args = sampling_args(opts, "generate", "50", "4.0")
+    turbo_note = " (turbo)" if opts.get("turbo") else ""
+
     for i in range(1, num_images + 1):
         # Generate a random seed if not specified.
         current_seed = user_seed if user_seed else random_seed()
@@ -425,7 +479,7 @@ def run_generate(opts):
         # "${OUTPUT_BASE}${SEQ_NUM}_${TIMESTAMP}_${CURRENT_SEED}.png"
         final_output = f"{output_base}{seq_num}_{ts}_{current_seed}.png"
 
-        print(f"Generating image {i} of {num_images} at {width}x{height} with seed {current_seed}...")
+        print(f"Generating image {i} of {num_images} at {width}x{height} with seed {current_seed}{turbo_note}...")
         run_command([
             "mflux-generate-qwen",
             "--model", "mflux-community/qwen-image-2512-mflux-bf16",
@@ -434,8 +488,9 @@ def run_generate(opts):
             "--width", str(width),
             "--height", str(height),
             "--seed", str(current_seed),
-            "--steps", "50",
-            "--guidance", "4.0",
+            *lora_args,
+            "--steps", steps,
+            "--guidance", guidance,
             "--output", final_output,
         ])
 
@@ -494,6 +549,9 @@ def run_expand(opts):
     if prep_result.returncode != 0:
         die("Error: Image preparation failed.", show_help_too=False)
 
+    steps, guidance, lora_args = sampling_args(opts, "edit", "40", "4")
+    turbo_note = " (turbo)" if opts.get("turbo") else ""
+
     for i in range(1, num_images + 1):
         # Generate a random seed if not specified.
         current_seed = user_seed if user_seed else random_seed()
@@ -504,7 +562,7 @@ def run_expand(opts):
         # Construct final output filename.
         final_output = f"{output_base}{seq_num}_{ts}_{current_seed}.png"
 
-        print(f"Expanding image {i} of {num_images} with seed {current_seed}...")
+        print(f"Expanding image {i} of {num_images} with seed {current_seed}{turbo_note}...")
         run_command([
             "mflux-generate-qwen-edit",
             "--model", "mflux-community/qwen-image-edit-2511-mflux-bf16",
@@ -514,8 +572,9 @@ def run_expand(opts):
             "--width", str(width),
             "--height", str(height),
             "--seed", str(current_seed),
-            "--steps", "40",
-            "--guidance", "4",
+            *lora_args,
+            "--steps", steps,
+            "--guidance", guidance,
             "--output", final_output,
         ])
 
@@ -625,6 +684,9 @@ def _run_style(opts, style, style_name):
     # Generate timestamp for filename.
     ts = timestamp()
 
+    steps, guidance, lora_args = sampling_args(opts, "edit", "40", "4")
+    turbo_note = " (turbo)" if opts.get("turbo") else ""
+
     for i in range(1, num_images + 1):
         # Generate a random seed if not specified.
         current_seed = user_seed if user_seed else random_seed()
@@ -636,7 +698,7 @@ def _run_style(opts, style, style_name):
         # "${OUTPUT_BASE}${SEQ_NUM}_${TIMESTAMP}_${CURRENT_SEED}.png"
         final_output = f"{output_base}{seq_num}_{ts}_{current_seed}.png"
 
-        print(f"Styling image {i} of {num_images} ({style_name}) at {width}x{height} with seed {current_seed}...")
+        print(f"Styling image {i} of {num_images} ({style_name}) at {width}x{height} with seed {current_seed}{turbo_note}...")
         run_command([
             "mflux-generate-qwen-edit",
             "--model", "mflux-community/qwen-image-edit-2511-mflux-bf16",
@@ -647,14 +709,16 @@ def _run_style(opts, style, style_name):
             "--width", str(width),
             "--height", str(height),
             "--seed", str(current_seed),
-            "--steps", "40",
-            "--guidance", "4",
+            *lora_args,
+            "--steps", steps,
+            "--guidance", guidance,
             "--output", final_output,
         ])
 
 
 def run_upscale(opts):
     reject_style(opts)
+    reject_turbo(opts)
     image_path = opts["image_path"]
     output_base = opts["output"]
     resolution = opts["resolution"]

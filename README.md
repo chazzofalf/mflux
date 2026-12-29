@@ -43,6 +43,25 @@ for the default 1328×1328) and `--mode expand` (required):
 Hyphenated / `macbook_*` spellings (`mac-book-pro`, `macbook_pro`,
 `macbook-pro`, `monitor-laptop`) are also accepted as aliases.
 
+### Turbo (draft quality)
+
+`--turbo` is available on `generate`, `expand`, and the `style*` (edit)
+modes. It swaps the full-quality sampling settings for an 8-step
+[Lightning](https://huggingface.co/lightx2v) distillation LoRA matched to
+the base model — `Qwen-Image-2512-Lightning-8steps-V1.0-bf16` for
+`generate`, `Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16` for the edit
+modes — at 8 steps and guidance 1.0 (distilled LoRAs are trained for
+guidance 1.0, not 4.0). The LoRA (~850 MB) is downloaded on first use.
+Expect draft-quality output, roughly 5–6× faster than the full settings:
+
+```bash
+mflux_studio --mode generate --prompt "a watercolor fox" --output fox --turbo
+mflux_studio --mode expand --device ipad --image-paths input/photo.png --output expanded --turbo
+mflux_studio --mode style --style pixar --image-path input/photo.png --output styled --turbo
+```
+
+`--turbo` is not supported for `upscale`.
+
 ## Prerequisites
 
 - **Apple Silicon macOS** (mflux/MLX)
@@ -257,13 +276,14 @@ Standalone scripts for turning PDFs into Markdown, installed from
 
 ```bash
 uv sync
-uv run python -m unittest discover -s tests -v   # 56 tests, all using stdlib unittest
+uv run python -m unittest discover -s tests -v   # 65 tests, all using stdlib unittest
 ```
 
 The test suite covers the style registry, the freeform Markdown/JSON style
-parsers, the `generate` device-preset sizes (shared with `expand`), and the
-`style`/`style-markdown`/`style-json` modes (mocking the underlying `mflux-*`
-invocation); `pytest` is not used. The package version is `0.1.0`.
+parsers, the `generate` device-preset sizes (shared with `expand`), the
+`style`/`style-markdown`/`style-json` modes, and `--turbo` (mocking the
+underlying `mflux-*` invocation); `pytest` is not used. The package version
+is `0.1.0`.
 
 ## License
 
