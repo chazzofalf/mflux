@@ -23,6 +23,7 @@ per-workflow parameters, device presets, seed handling, and output naming.
 | Mode | Command | What it does | Fixed parameters |
 |---|---|---|---|
 | `generate` | `mflux-generate-qwen` (or `mflux-generate-z-image` / `mflux-generate-z-image-turbo` with `--zImage`) | Generate from a prompt or prompt file | `qwen-image-2512`, 1328×1328 default or a device preset, 50 steps, guidance 4.0; with `--zImage`: `Tongyi-MAI/Z-Image`, 50 steps, guidance 4.0 (`Tongyi-MAI/Z-Image-Turbo` with `--turbo`: 9 steps, guidance 0.0) |
+| `side-by-side` | `mflux-generate-qwen` + `mflux-generate-z-image-turbo` | Generate a square qwen-image-2512 turbo image and a square z-image turbo image from the same prompt/seed, stitched horizontally into one image | Both halves 1328×1328 (output 2656×1328); qwen turbo: 8 steps, guidance 1.0, Lightning LoRA; z-image turbo: 9 steps, guidance 0.0 |
 | `expand` | `mflux-generate-qwen-edit` | Outpaint an image to a device preset (image first centred on a transparent canvas of the target size) | `qwen-image-edit-2511`, 40 steps, guidance 4 |
 | `style` | `mflux-generate-qwen-edit` | Restyle an image in a built-in style, keeping the input's dimensions | `qwen-image-edit-2511`, 40 steps, guidance 4 |
 | `style-markdown` | `mflux-generate-qwen-edit` | Restyle with a freeform style from a Markdown file, keeping the input's dimensions | `qwen-image-edit-2511`, 40 steps, guidance 4 |
@@ -42,6 +43,16 @@ for the default 1328×1328) and `--mode expand` (required):
 
 Hyphenated / `macbook_*` spellings (`mac-book-pro`, `macbook_pro`,
 `macbook-pro`, `monitor-laptop`) are also accepted as aliases.
+
+`all` is a meta-preset for `--device`: `--device all` runs the mode once
+per preset above, sequentially, in the order shown. `--num_images` is per
+size (so `--device all --num_images 3` generates 5 × 3 = 15 images), and
+output filenames include the device name
+(`output_<device>_<seq>_<ts>_<seed>.png`) so the sizes don't collide. A
+fixed `--seed` is reused across all sizes, making them directly
+comparable. `all` is available for `generate` and `expand` only (the
+style* modes keep the input image's size and `upscale` has no size
+presets, so both reject it).
 
 ### Turbo (draft quality)
 
@@ -80,6 +91,26 @@ guidance 0.0 — the minimum; turbo is guidance-distilled, so no LoRA is
 involved, unlike the Qwen `--turbo` Lightning LoRA above). `--zImage` is
 `generate` only: Z-Image has no edit model, so `expand`, `style*`, and
 `upscale` reject it.
+
+### Side-by-side
+
+`--mode side-by-side` generates the same prompt twice — a square
+1328×1328 `qwen-image-2512` turbo image (left) and a square 1328×1328
+`Tongyi-MAI/Z-Image-Turbo` image (right) — with the same seed, and
+stitches them directly adjacent into a single 2656×1328 PNG:
+
+```bash
+mflux_studio --mode side-by-side --prompt "a watercolor fox" --output fox
+mflux_studio --mode side-by-side --file my_concept.md --output fox --num_images 3
+```
+
+The output is named `<prefix>_side-by-side[_<seq>]_<YYYYMMDD_HHMMSS>_<seed>.png`
+(the sequence appears only when `--num_images > 1`). The two half images
+are temporary and are deleted after a successful stitch (if a generation
+or the stitch fails, the pair is skipped and any halves already written
+are kept for the stitch-failure case). Both turbo variants are baked in,
+so `--turbo`, `--zImage`, and `--style` are rejected, and `--device`
+accepts only `square` (or is omitted).
 
 ## Prerequisites
 
@@ -129,18 +160,20 @@ mflux_studio --help
 mflux_studio --mode generate --prompt "a watercolor fox" --output fox --num_images 3
 mflux_studio --mode generate --file my_concept.md --output fox --seed 12345
 mflux_studio --mode generate --prompt "a watercolor fox" --device phone --output fox
+mflux_studio --mode generate --prompt "a watercolor fox" --device all --output fox
 ```
 
 `--device` selects one of the named size presets above (`square`, `ipad`,
-`mac_book_pro`, `monitor_laptop`, `phone`); without it, generate uses the
-default 1328×1328. `--file` reads the whole prompt from a text file (handy
-for long concept specs such as those in `all_example_prompts.md`). Default:
-1 image, random seed.
+`mac_book_pro`, `monitor_laptop`, `phone`) or `all` (every preset in
+turn); without it, generate uses the default 1328×1328. `--file` reads the
+whole prompt from a text file (handy for long concept specs such as those
+in `all_example_prompts.md`). Default: 1 image, random seed.
 
 ### Expand (outpaint)
 
 ```bash
 mflux_studio --mode expand --device ipad --image-paths input/photo.png --output expanded
+mflux_studio --mode expand --device all --image-paths input/photo.png --output expanded
 ```
 
 Defaults: 13 images, prompt
@@ -230,7 +263,9 @@ For `generate`, `expand`, and `style`, output files are named
 where `<sequence>` appears only when more than one image is generated, and
 `<seed>` is the given `--seed` or a freshly generated random seed. `--seed`
 and `--num_images > 1` cannot be combined (all images would be identical),
-so the CLI exits with an error in that case.
+so the CLI exits with an error in that case. `side-by-side` follows the
+same pattern with `side-by-side` inserted after the prefix:
+`<output>_side-by-side[_<sequence>]_<YYYYMMDD_HHMMSS>_<seed>.png`.
 
 ## Web UI (experimental)
 
@@ -279,9 +314,10 @@ Standalone scripts for turning PDFs into Markdown, installed from
 ├── pyproject.toml            # mflux_studio package definition (uv_build)
 ├── src/mflux_studio/         # the CLI package
 │   ├── __init__.py           # package marker, __version__, re-export of main
-│   ├── cli.py                # argument parsing and the six modes
+│   ├── cli.py                # argument parsing and the seven modes
 │   ├── styles.py             # built-in styles and freeform style-file parsers
 │   ├── prepare_expansion.py  # transparent-canvas pre-padding for --mode expand
+│   ├── stitch.py             # horizontal stitching for --mode side-by-side
 │   └── __main__.py           # python -m mflux_studio
 ├── bin/mflux_studio          # install-free launcher
 ├── mflux_cli.py              # backward-compatible shim
@@ -296,14 +332,14 @@ Standalone scripts for turning PDFs into Markdown, installed from
 
 ```bash
 uv sync
-uv run python -m unittest discover -s tests -v   # 77 tests, all using stdlib unittest
+uv run python -m unittest discover -s tests -v   # 105 tests, all using stdlib unittest
 ```
 
 The test suite covers the style registry, the freeform Markdown/JSON style
 parsers, the `generate` device-preset sizes (shared with `expand`), the
-`style`/`style-markdown`/`style-json` modes, `--turbo`, and `--zImage`
-(mocking the underlying `mflux-*` invocation); `pytest` is not used. The
-package version is `0.1.0`.
+`style`/`style-markdown`/`style-json` modes, `--turbo`, `--zImage`, and
+`side-by-side` (mocking the underlying `mflux-*` invocation); `pytest` is
+not used. The package version is `0.1.0`.
 
 ## License
 
