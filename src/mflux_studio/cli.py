@@ -16,6 +16,8 @@ Master script that combines the functionality of:
                                   the input image's original size)
   * (new)                        (--mode style-markdown / style-json,
                                   freeform style from a Markdown/JSON file)
+  * (new)                        (--mode generate --zImage, Tongyi-MAI/Z-Image;
+                                  --turbo selects Tongyi-MAI/Z-Image-Turbo)
 
 Note on the conda setup
 -----------------------
@@ -95,6 +97,31 @@ TURBO_LORAS = {
                 "Qwen-Image-2512-Lightning-8steps-V1.0-bf16.safetensors",
     "edit": "lightx2v/Qwen-Image-Edit-2511-Lightning:"
             "Qwen-Image-Edit-2511-Lightning-8steps-V1.0-bf16.safetensors",
+}
+
+# Z-Image (Tongyi-MAI) text-to-image family, --mode generate only.
+# --zImage selects Tongyi-MAI/Z-Image (50 steps, guidance 4.0) via
+# mflux-generate-z-image; adding --turbo selects the distilled
+# Tongyi-MAI/Z-Image-Turbo (9 steps) via mflux-generate-z-image-turbo.
+# Turbo is guidance-distilled -- mflux forces its guidance to 0.0, so the
+# minimum 0.0 is passed and no LoRA is used (unlike the Qwen --turbo
+# Lightning LoRA above).  There is no Z-Image edit variant, so
+# expand/style* and upscale reject --zImage.
+ZIMAGE_VARIANTS = {
+    "base": {
+        "command": "mflux-generate-z-image",
+        "model": "Tongyi-MAI/Z-Image",
+        "base_model": "z-image",
+        "steps": "50",
+        "guidance": "4.0",
+    },
+    "turbo": {
+        "command": "mflux-generate-z-image-turbo",
+        "model": "Tongyi-MAI/Z-Image-Turbo",
+        "base_model": "z-image-turbo",
+        "steps": "9",
+        "guidance": "0.0",
+    },
 }
 
 
@@ -214,6 +241,9 @@ def show_help():
     print("  --seed             Seed for generation (if omitted, a random 32-bit seed is used)")
     print("  --num_images       Number of images to generate (default: 1)")
     print("  --turbo            Draft quality: 8 steps with the Lightning LoRA (see Fixed parameters)")
+    print("  --zImage           Use Tongyi-MAI/Z-Image instead of Qwen (50 steps,")
+    print("                     guidance 4.0); with --turbo, use Tongyi-MAI/Z-Image-Turbo")
+    print("                     instead (9 steps, guidance 0.0; see Fixed parameters)")
     print("")
     print("Options for --mode expand:")
     print("  --device           Device preset: " + preset_names())
@@ -283,11 +313,21 @@ def show_help():
     print("  style-markdown /   same as style, but the style is loaded from a")
     print("  style-json:        --style-file and registered temporarily in the")
     print("                     styles dictionary for the run")
+    print("  z-image:           --model Tongyi-MAI/Z-Image --base-model z-image")
+    print("                     --steps 50 --guidance 4.0 (with --zImage)")
+    print("  z-image-turbo:     --model Tongyi-MAI/Z-Image-Turbo")
+    print("                     --base-model z-image-turbo --steps 9")
+    print("                     --guidance 0.0 (with --zImage --turbo; guidance-")
+    print("                     distilled, so the minimum 0.0 and no LoRA)")
+    print("                     --zImage is --mode generate only (no Z-Image edit")
+    print("                     model exists for expand/style*).")
     print("  turbo (--turbo):   draft quality for generate/expand/style*:")
     print("                     --steps 8 --guidance 1.0 with an 8-step Lightning")
     print("                     LoRA (bf16, downloaded on first use):")
     print("                       generate:  " + TURBO_LORAS["generate"])
     print("                       edit:      " + TURBO_LORAS["edit"])
+    print("                     With --zImage, --turbo instead selects the")
+    print("                     z-image-turbo variant above.")
     print("                     Not available for --mode upscale.")
 
 
@@ -320,6 +360,7 @@ def parse_args(argv):
         "style_file": "",
         "resolution": "2x",
         "turbo": False,
+        "z_image": False,
     }
 
     i = 0
@@ -372,6 +413,9 @@ def parse_args(argv):
         elif arg == "--turbo":
             opts["turbo"] = True
             i += 1
+        elif arg in ("--zImage", "--z-image", "--zimage"):
+            opts["z_image"] = True
+            i += 1
         elif arg in ("-h", "--help"):
             show_help()
             sys.exit(0)
@@ -398,6 +442,24 @@ def reject_turbo(opts):
     if opts.get("turbo"):
         die("Error: --turbo is only supported for --mode generate, expand, "
             "style, style-markdown, and style-json.")
+
+
+def reject_zimage(opts):
+    """Reject ``--zImage`` outside ``--mode generate`` (text-to-image only)."""
+    if opts.get("z_image"):
+        die("Error: --zImage is only supported for --mode generate "
+            "(Z-Image has no edit model for expand/style*).")
+
+
+def zimage_settings(opts):
+    """Return the :data:`ZIMAGE_VARIANTS` entry for ``--zImage``, or ``None``.
+
+    ``--turbo`` alongside ``--zImage`` selects the ``"turbo"`` variant;
+    without it the full-quality ``"base"`` variant is used.
+    """
+    if not opts.get("z_image"):
+        return None
+    return ZIMAGE_VARIANTS["turbo" if opts.get("turbo") else "base"]
 
 
 def sampling_args(opts, kind, steps, guidance):
@@ -465,8 +527,21 @@ def run_generate(opts):
     # Generate timestamp for filename.
     ts = timestamp()
 
-    steps, guidance, lora_args = sampling_args(opts, "generate", "50", "4.0")
-    turbo_note = " (turbo)" if opts.get("turbo") else ""
+    zimage = zimage_settings(opts)
+    if zimage is not None:
+        # --zImage (optionally --turbo): a whole model family, not a LoRA,
+        # so no sampling_args()/Lightning LoRA applies.
+        command, model, base_model = (
+            zimage["command"], zimage["model"], zimage["base_model"])
+        steps, guidance, lora_args = zimage["steps"], zimage["guidance"], []
+        model_note = " (z-image-turbo)" if opts.get("turbo") else " (z-image)"
+    else:
+        command, model, base_model = (
+            "mflux-generate-qwen",
+            "mflux-community/qwen-image-2512-mflux-bf16",
+            "qwen-image")
+        steps, guidance, lora_args = sampling_args(opts, "generate", "50", "4.0")
+        model_note = " (turbo)" if opts.get("turbo") else ""
 
     for i in range(1, num_images + 1):
         # Generate a random seed if not specified.
@@ -479,11 +554,11 @@ def run_generate(opts):
         # "${OUTPUT_BASE}${SEQ_NUM}_${TIMESTAMP}_${CURRENT_SEED}.png"
         final_output = f"{output_base}{seq_num}_{ts}_{current_seed}.png"
 
-        print(f"Generating image {i} of {num_images} at {width}x{height} with seed {current_seed}{turbo_note}...")
+        print(f"Generating image {i} of {num_images} at {width}x{height} with seed {current_seed}{model_note}...")
         run_command([
-            "mflux-generate-qwen",
-            "--model", "mflux-community/qwen-image-2512-mflux-bf16",
-            "--base-model", "qwen-image",
+            command,
+            "--model", model,
+            "--base-model", base_model,
             "--prompt", prompt,
             "--width", str(width),
             "--height", str(height),
@@ -497,6 +572,7 @@ def run_generate(opts):
 
 def run_expand(opts):
     reject_style(opts)
+    reject_zimage(opts)
     device = opts_device(opts)
     image_paths = opts["image_paths"]
     output_base = opts["output"]
@@ -648,6 +724,7 @@ def run_style_json(opts):
 
 
 def _run_style(opts, style, style_name):
+    reject_zimage(opts)
     image_path = opts["image_path"]
     output_base = opts["output"]
     user_seed = opts["seed"]
@@ -718,6 +795,7 @@ def _run_style(opts, style, style_name):
 
 def run_upscale(opts):
     reject_style(opts)
+    reject_zimage(opts)
     reject_turbo(opts)
     image_path = opts["image_path"]
     output_base = opts["output"]

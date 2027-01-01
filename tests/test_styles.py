@@ -669,6 +669,155 @@ class TestTurboMode(unittest.TestCase):
         self._assert_turbo_command(run.call_args.args[0], self.GENERATE_LORA)
 
 
+class TestZImageMode(unittest.TestCase):
+    """--zImage: Tongyi-MAI/Z-Image (50 steps, guidance 4.0); with --turbo,
+    Tongyi-MAI/Z-Image-Turbo (9 steps, minimum guidance 0.0, no LoRA)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.input_path = os.path.join(self.tmp.name, "input.png")
+        Image.new("RGB", (320, 240), color="red").save(self.input_path)
+        self.output_base = os.path.join(self.tmp.name, "out")
+
+    def _opts(self, **overrides):
+        opts = {
+            "mode": "generate", "prompt": "a watercolor fox", "file": "",
+            "device": "", "size": "", "preset": "", "image_paths": "",
+            "image_path": self.input_path, "output": self.output_base,
+            "seed": "42", "num_images": "1", "style": "", "style_file": "",
+            "resolution": "2x", "turbo": False, "z_image": True,
+        }
+        opts.update(overrides)
+        return opts
+
+    def _run(self, runner, opts):
+        with mock.patch.object(cli, "run_command",
+                               return_value=_FakeResult()) as run:
+            with redirect_stdout(StringIO()):
+                runner(opts)
+        return run
+
+    def test_variant_constants(self):
+        self.assertEqual(cli.ZIMAGE_VARIANTS, {
+            "base": {
+                "command": "mflux-generate-z-image",
+                "model": "Tongyi-MAI/Z-Image",
+                "base_model": "z-image",
+                "steps": "50",
+                "guidance": "4.0",
+            },
+            "turbo": {
+                "command": "mflux-generate-z-image-turbo",
+                "model": "Tongyi-MAI/Z-Image-Turbo",
+                "base_model": "z-image-turbo",
+                "steps": "9",
+                "guidance": "0.0",
+            },
+        })
+
+    def test_zimage_settings_selects_variant(self):
+        self.assertIsNone(cli.zimage_settings(self._opts(z_image=False)))
+        self.assertEqual(cli.zimage_settings(self._opts())["model"],
+                         "Tongyi-MAI/Z-Image")
+        self.assertEqual(
+            cli.zimage_settings(self._opts(turbo=True))["model"],
+            "Tongyi-MAI/Z-Image-Turbo")
+
+    def test_parse_args_zimage_defaults_off(self):
+        self.assertIs(cli.parse_args(["--mode", "generate"])["z_image"], False)
+        for flag in ("--zImage", "--z-image", "--zimage"):
+            with self.subTest(flag=flag):
+                self.assertIs(
+                    cli.parse_args(["--mode", "generate", flag])["z_image"], True)
+
+    def test_generate_zimage_base(self):
+        run = self._run(cli.run_generate, self._opts())
+        self.assertEqual(run.call_count, 1)
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[0], "mflux-generate-z-image")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "Tongyi-MAI/Z-Image")
+        self.assertEqual(cmd[cmd.index("--base-model") + 1], "z-image")
+        self.assertEqual(cmd[cmd.index("--steps") + 1], "50")
+        self.assertEqual(cmd[cmd.index("--guidance") + 1], "4.0")
+        self.assertNotIn("--lora", cmd)
+        # Default size handling is unchanged from Qwen generate.
+        self.assertEqual(cmd[cmd.index("--width") + 1], "1328")
+        self.assertEqual(cmd[cmd.index("--height") + 1], "1328")
+        self.assertEqual(cmd[cmd.index("--seed") + 1], "42")
+
+    def test_generate_zimage_turbo(self):
+        run = self._run(cli.run_generate, self._opts(turbo=True))
+        self.assertEqual(run.call_count, 1)
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[0], "mflux-generate-z-image-turbo")
+        self.assertEqual(cmd[cmd.index("--model") + 1],
+                         "Tongyi-MAI/Z-Image-Turbo")
+        self.assertEqual(cmd[cmd.index("--base-model") + 1], "z-image-turbo")
+        self.assertEqual(cmd[cmd.index("--steps") + 1], "9")
+        # Minimum guidance: turbo is guidance-distilled, not guidance 1.0.
+        self.assertEqual(cmd[cmd.index("--guidance") + 1], "0.0")
+        # Turbo is a different model here, not the Qwen Lightning LoRA.
+        self.assertNotIn("--lora", cmd)
+
+    def test_generate_zimage_respects_device_preset(self):
+        run = self._run(cli.run_generate, self._opts(device="phone"))
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--width") + 1], "928")
+        self.assertEqual(cmd[cmd.index("--height") + 1], "1664")
+        self.assertEqual(cmd[cmd.index("--model") + 1], "Tongyi-MAI/Z-Image")
+
+    def test_generate_without_zimage_keeps_qwen(self):
+        run = self._run(cli.run_generate, self._opts(z_image=False))
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[0], "mflux-generate-qwen")
+        self.assertEqual(cmd[cmd.index("--model") + 1],
+                         "mflux-community/qwen-image-2512-mflux-bf16")
+        self.assertEqual(cmd[cmd.index("--steps") + 1], "50")
+
+    def test_main_dispatches_zimage_turbo(self):
+        with mock.patch.object(cli, "run_command",
+                               return_value=_FakeResult()) as run:
+            with redirect_stdout(StringIO()):
+                cli.main(["--mode", "generate", "--prompt", "a fox",
+                          "--output", self.output_base, "--seed", "42",
+                          "--zImage", "--turbo"])
+        cmd = run.call_args.args[0]
+        self.assertEqual(cmd[0], "mflux-generate-z-image-turbo")
+        self.assertEqual(cmd[cmd.index("--steps") + 1], "9")
+        self.assertEqual(cmd[cmd.index("--guidance") + 1], "0.0")
+
+    def test_expand_rejects_zimage_without_running(self):
+        with mock.patch.object(cli, "run_command",
+                               return_value=_FakeResult()) as run:
+            with self.assertRaises(SystemExit) as ctx, redirect_stdout(StringIO()):
+                cli.run_expand(self._opts(mode="expand", device="phone",
+                                          image_paths=self.input_path,
+                                          num_images="1"))
+        self.assertEqual(ctx.exception.code, 1)
+        run.assert_not_called()
+
+    def test_style_rejects_zimage(self):
+        with self.assertRaises(SystemExit), redirect_stdout(StringIO()):
+            cli.run_style(self._opts(mode="style", style="pixar"))
+
+    def test_style_json_rejects_zimage(self):
+        path = os.path.join(self.tmp.name, "style.json")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(JSON_STYLE)
+        with self.assertRaises(SystemExit), redirect_stdout(StringIO()):
+            cli.run_style_json(self._opts(mode="style-json", style_file=path))
+
+    def test_upscale_rejects_zimage(self):
+        with mock.patch.object(cli, "run_command",
+                               return_value=_FakeResult()) as run:
+            with self.assertRaises(SystemExit) as ctx, redirect_stdout(StringIO()):
+                cli.run_upscale(self._opts(mode="upscale",
+                                           image_path=self.input_path))
+        self.assertEqual(ctx.exception.code, 1)
+        run.assert_not_called()
+
+
 class TestStyleRejectedElsewhere(unittest.TestCase):
     def _opts(self, **overrides):
         opts = {

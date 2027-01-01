@@ -22,7 +22,7 @@ per-workflow parameters, device presets, seed handling, and output naming.
 
 | Mode | Command | What it does | Fixed parameters |
 |---|---|---|---|
-| `generate` | `mflux-generate-qwen` | Generate from a prompt or prompt file | `qwen-image-2512`, 1328×1328 default or a device preset, 50 steps, guidance 4.0 |
+| `generate` | `mflux-generate-qwen` (or `mflux-generate-z-image` / `mflux-generate-z-image-turbo` with `--zImage`) | Generate from a prompt or prompt file | `qwen-image-2512`, 1328×1328 default or a device preset, 50 steps, guidance 4.0; with `--zImage`: `Tongyi-MAI/Z-Image`, 50 steps, guidance 4.0 (`Tongyi-MAI/Z-Image-Turbo` with `--turbo`: 9 steps, guidance 0.0) |
 | `expand` | `mflux-generate-qwen-edit` | Outpaint an image to a device preset (image first centred on a transparent canvas of the target size) | `qwen-image-edit-2511`, 40 steps, guidance 4 |
 | `style` | `mflux-generate-qwen-edit` | Restyle an image in a built-in style, keeping the input's dimensions | `qwen-image-edit-2511`, 40 steps, guidance 4 |
 | `style-markdown` | `mflux-generate-qwen-edit` | Restyle with a freeform style from a Markdown file, keeping the input's dimensions | `qwen-image-edit-2511`, 40 steps, guidance 4 |
@@ -62,13 +62,33 @@ mflux_studio --mode style --style pixar --image-path input/photo.png --output st
 
 `--turbo` is not supported for `upscale`.
 
+### Z-Image (`--zImage`)
+
+`--mode generate --zImage` swaps the Qwen model for the
+[Tongyi-MAI Z-Image](https://huggingface.co/Tongyi-MAI/Z-Image) family,
+keeping the same sizes, seeds, and output naming:
+
+```bash
+mflux_studio --mode generate --prompt "a watercolor fox" --output fox --zImage
+mflux_studio --mode generate --prompt "a watercolor fox" --output fox --zImage --turbo
+```
+
+Without `--turbo` it uses `Tongyi-MAI/Z-Image` via `mflux-generate-z-image`
+(50 steps, guidance 4.0). With `--turbo` it uses
+`Tongyi-MAI/Z-Image-Turbo` via `mflux-generate-z-image-turbo` (9 steps,
+guidance 0.0 — the minimum; turbo is guidance-distilled, so no LoRA is
+involved, unlike the Qwen `--turbo` Lightning LoRA above). `--zImage` is
+`generate` only: Z-Image has no edit model, so `expand`, `style*`, and
+`upscale` reject it.
+
 ## Prerequisites
 
 - **Apple Silicon macOS** (mflux/MLX)
 - **Python 3.12+** (see `.python-version`)
 - The mflux commands on your `PATH`:
-  `mflux-generate-qwen`, `mflux-generate-qwen-edit`, and
-  `mflux-upscale-seedvr2`. The original setup used a conda environment named
+  `mflux-generate-qwen`, `mflux-generate-qwen-edit`,
+  `mflux-generate-z-image`, `mflux-generate-z-image-turbo` (for `--zImage`),
+  and `mflux-upscale-seedvr2`. The original setup used a conda environment named
   `mflux`; `mflux_studio` does **not** activate conda itself, so run it with
   that environment active (or otherwise ensure the commands are resolvable).
   If a command is missing, the CLI prints a friendly error instead of a
@@ -276,14 +296,14 @@ Standalone scripts for turning PDFs into Markdown, installed from
 
 ```bash
 uv sync
-uv run python -m unittest discover -s tests -v   # 65 tests, all using stdlib unittest
+uv run python -m unittest discover -s tests -v   # 77 tests, all using stdlib unittest
 ```
 
 The test suite covers the style registry, the freeform Markdown/JSON style
 parsers, the `generate` device-preset sizes (shared with `expand`), the
-`style`/`style-markdown`/`style-json` modes, and `--turbo` (mocking the
-underlying `mflux-*` invocation); `pytest` is not used. The package version
-is `0.1.0`.
+`style`/`style-markdown`/`style-json` modes, `--turbo`, and `--zImage`
+(mocking the underlying `mflux-*` invocation); `pytest` is not used. The
+package version is `0.1.0`.
 
 ## License
 
